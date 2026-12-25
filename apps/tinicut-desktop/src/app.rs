@@ -1526,6 +1526,29 @@ mod tests {
         settle(&mut harness);
         harness.render().unwrap().save(root.join("out/ui-rotate.png")).unwrap();
 
+        // What an agent's import and export look like to the user.
+        let (reply, _answers) = std::sync::mpsc::channel();
+        let files = ["clip2.mp4", "logo.png", "music.wav"]
+            .map(|f| tinicut_model::normalize(&root.join("assets").join(f)))
+            .to_vec();
+        let ask = crate::agent_requests::Ask::Import(files);
+        harness.state_mut().agent_ask = Some(crate::agent_requests::PendingAsk::new(ask, reply.clone()));
+        settle(&mut harness);
+        harness
+            .render()
+            .unwrap()
+            .save(root.join("out/ui-agent-import.png"))
+            .unwrap();
+        let ask = crate::agent_requests::Ask::Export("n8n intro.mp4".into());
+        harness.state_mut().agent_ask = Some(crate::agent_requests::PendingAsk::new(ask, reply));
+        settle(&mut harness);
+        harness
+            .render()
+            .unwrap()
+            .save(root.join("out/ui-agent-export.png"))
+            .unwrap();
+        harness.state_mut().agent_ask = None;
+
         // The project list, with a few more projects and one in the trash.
         {
             let app = harness.state_mut();

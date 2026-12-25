@@ -196,54 +196,59 @@ impl StudioApp {
         // Dialogs.
         if let Some((id, name)) = &mut home.renaming {
             let mut close = false;
-            let modal = egui::Modal::new(ui.make_persistent_id("rename")).show(ui.ctx(), |ui| {
-                ui.set_width(320.0);
-                ui.label(RichText::new("Rename project").font(theme::heading(15.0)));
-                ui.add_space(8.0);
-                let edit = ui.add(
-                    egui::TextEdit::singleline(name)
-                        .desired_width(f32::INFINITY)
-                        .margin(egui::Margin::same(8)),
-                );
-                edit.request_focus();
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui.add(theme::primary_button("Rename")).clicked() || enter {
-                        actions.push(Action::Rename(*id, name.clone()));
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
+            let modal = egui::Modal::new(ui.make_persistent_id("rename"))
+                .frame(theme::dialog_frame())
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(320.0);
+                    ui.label(RichText::new("Rename project").font(theme::heading(15.0)));
+                    ui.add_space(8.0);
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(name)
+                            .desired_width(f32::INFINITY)
+                            .margin(egui::Margin::same(8)),
+                    );
+                    edit.request_focus();
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.add(theme::primary_button("Rename")).clicked() || enter {
+                            actions.push(Action::Rename(*id, name.clone()));
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
                 });
-            });
             if close || modal.should_close() {
                 home.renaming = None;
             }
         }
         if let Some(project) = &home.deleting {
             let mut close = false;
-            let modal = egui::Modal::new(ui.make_persistent_id("delete")).show(ui.ctx(), |ui| {
-                ui.set_width(340.0);
-                ui.label(RichText::new("Delete forever?").font(theme::heading(15.0)));
-                ui.add_space(6.0);
-                ui.label(format!(
-                    "“{}” and its export history will be deleted. Media files stay on disk.",
-                    project.name
-                ));
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let delete = egui::Button::new(RichText::new("Delete").color(Color32::WHITE)).fill(theme::DANGER);
-                    if ui.add(delete).clicked() {
-                        actions.push(Action::Delete(project.id));
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
+            let modal = egui::Modal::new(ui.make_persistent_id("delete"))
+                .frame(theme::dialog_frame())
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(340.0);
+                    ui.label(RichText::new("Delete forever?").font(theme::heading(15.0)));
+                    ui.add_space(6.0);
+                    ui.label(format!(
+                        "“{}” and its export history will be deleted. Media files stay on disk.",
+                        project.name
+                    ));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let delete =
+                            egui::Button::new(RichText::new("Delete").color(Color32::WHITE)).fill(theme::DANGER);
+                        if ui.add(delete).clicked() {
+                            actions.push(Action::Delete(project.id));
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
                 });
-            });
             if close || modal.should_close() {
                 home.deleting = None;
             }

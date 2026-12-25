@@ -63,7 +63,7 @@ pub fn kind_icon(kind: ClipKind) -> &'static str {
     }
 }
 
-fn clip_color(kind: ClipKind) -> Color32 {
+pub fn clip_color(kind: ClipKind) -> Color32 {
     match kind {
         ClipKind::Video => theme::CLIP_VIDEO,
         ClipKind::Image => theme::CLIP_IMAGE,

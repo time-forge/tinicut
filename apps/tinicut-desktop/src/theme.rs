@@ -141,6 +141,29 @@ fn visuals() -> egui::Visuals {
     v
 }
 
+/// Frame of every dialog: the panels' colour, a thin border and a soft shadow, so it sits on the app's look.
+pub fn dialog_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(20))
+        .shadow(egui::Shadow {
+            offset: [0, 10],
+            blur: 30,
+            spread: 0,
+            color: Color32::from_black_alpha(120),
+        })
+}
+
+/// The second choice next to a [`primary_button`] (Cancel, Don't add), the same height.
+pub fn secondary_button(text: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(text.into()).font(heading(13.5)))
+        .fill(SURFACE)
+        .corner_radius(CornerRadius::same(7))
+        .min_size(Vec2::new(0.0, 30.0))
+}
+
 /// Filled accent button (primary action, e.g. Export).
 pub fn primary_button(text: impl Into<String>) -> egui::Button<'static> {
     egui::Button::new(

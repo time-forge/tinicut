@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Align, CornerRadius, FontId, Layout, Margin, RichText, Sense, Vec2};
 use serde_json::{Value, json};
 use tinicut_mcp::{AppRequest, EditRefused};
 use tinicut_model::ClipKind;
@@ -16,7 +16,8 @@ use uuid::Uuid;
 
 use crate::agent::Reply;
 use crate::app::StudioApp;
-use crate::theme;
+use crate::theme::{self, icon};
+use crate::timeline_view::{clip_color, kind_icon};
 
 /// How long a request that needs the user waits for an answer.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(300);
@@ -40,6 +41,16 @@ pub struct PendingAsk {
     pub ask: Ask,
     reply: Reply,
     deadline: Instant,
+}
+
+impl PendingAsk {
+    pub fn new(ask: Ask, reply: Reply) -> Self {
+        Self {
+            ask,
+            reply,
+            deadline: Instant::now() + ASK_TIMEOUT,
+        }
+    }
 }
 
 /// The user's answer to a [`PendingAsk`].
@@ -68,11 +79,7 @@ impl StudioApp {
                 let _ = reply.send(Err(EditRefused::NotAllowed(busy.into())));
             }
             Ok(Handled::Ask(ask)) => {
-                self.agent_ask = Some(PendingAsk {
-                    ask,
-                    reply,
-                    deadline: Instant::now() + ASK_TIMEOUT,
-                });
+                self.agent_ask = Some(PendingAsk::new(ask, reply));
                 self.ctx.request_repaint();
             }
             Err(refused) => {
@@ -265,49 +272,81 @@ impl StudioApp {
         }
         ctx.request_repaint_after(Duration::from_secs(1));
         let ask = pending.ask.clone();
+        let left = pending.deadline.saturating_duration_since(Instant::now()).as_secs();
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("agent-ask")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.label(RichText::new("An AI agent asks").font(theme::heading(15.0)));
-            ui.add_space(6.0);
-            match &ask {
-                Ask::Import(files) => {
-                    ui.label(format!("Add {} file(s) to this project's media?", files.len()));
+        let modal = egui::Modal::new(egui::Id::unique("agent-ask"))
+            .frame(theme::dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.horizontal(|ui| {
+                    badge(ui, icon::ROBOT);
                     ui.add_space(4.0);
-                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                        for f in files {
-                            ui.label(RichText::new(f.display().to_string()).monospace().small());
-                        }
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("An AI agent asks").font(theme::heading(15.0)));
+                        ui.label(
+                            RichText::new(format!(
+                                "It waits for your answer · {}:{:02} left",
+                                left / 60,
+                                left % 60
+                            ))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                        );
                     });
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(theme::primary_button("Add files")).clicked() {
+                });
+                ui.add_space(14.0);
+                match &ask {
+                    Ask::Import(files) => {
+                        let count = match files.len() {
+                            1 => "1 file".to_string(),
+                            n => format!("{n} files"),
+                        };
+                        ui.label(format!("Add {count} to this project's media?"));
+                        ui.add_space(6.0);
+                        well(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                                for file in files {
+                                    file_row(ui, file);
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("The files stay where they are; the project links to them.")
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        );
+                        let (yes, no) = choices(ui, "Add files", "Don't add");
+                        if yes {
                             answer = Some(Answer::Allow);
-                        }
-                        if ui.button("Don't add").clicked() {
+                        } else if no {
                             answer = Some(Answer::Decline);
                         }
-                    });
-                }
-                Ask::Export(name) => {
-                    ui.label("Export this project to an MP4 file? Choose where to save it.");
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(theme::primary_button("Choose where…")).clicked()
+                    }
+                    Ask::Export(name) => {
+                        ui.label("Export this project to a video file?");
+                        ui.add_space(6.0);
+                        well(ui, |ui| file_row(ui, Path::new(name)));
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("You choose the folder and the name in the next step.")
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        );
+                        let (yes, no) = choices(ui, "Choose where…", "Cancel");
+                        if yes
                             && let Some(path) = rfd::FileDialog::new()
                                 .add_filter("MP4", &[EXPORT_EXTENSION])
                                 .set_file_name(name)
                                 .save_file()
                         {
                             answer = Some(Answer::ExportTo(path));
-                        }
-                        if ui.button("Cancel").clicked() {
+                        } else if no {
                             answer = Some(Answer::Decline);
                         }
-                    });
+                    }
                 }
-            }
-        });
+            });
         if answer.is_none() && modal.should_close() {
             answer = Some(Answer::Decline);
         }
@@ -315,6 +354,73 @@ impl StudioApp {
             self.answer_ask(answer);
         }
     }
+}
+
+/// A round accent badge with an icon, the dialog's mark.
+fn badge(ui: &mut egui::Ui, glyph: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 19.0, theme::ACCENT_DARK);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        FontId::proportional(20.0),
+        theme::ACCENT,
+    );
+}
+
+/// A sunken box (the app's background colour) for a list inside a dialog.
+fn well(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(theme::BG)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+/// One file: its kind as a coloured tile, its name, and the folder it is in.
+fn file_row(ui: &mut egui::Ui, path: &Path) {
+    let kind = tinicut_model::kind_for_path(path).unwrap_or(ClipKind::Video);
+    let name = path
+        .file_name()
+        .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
+    let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(6), clip_color(kind));
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            kind_icon(kind),
+            FontId::proportional(16.0),
+            theme::TEXT,
+        );
+        if folder.is_empty() {
+            ui.add(egui::Label::new(RichText::new(name)).truncate());
+            return;
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.add(egui::Label::new(RichText::new(name)).truncate());
+            ui.add(egui::Label::new(RichText::new(&folder).small().color(theme::TEXT_DIM)).truncate())
+                .on_hover_text(path.display().to_string());
+        });
+    });
+}
+
+/// The dialog's two buttons, on the right: the main one last. Returns which was clicked.
+fn choices(ui: &mut egui::Ui, yes: &str, no: &str) -> (bool, bool) {
+    ui.add_space(16.0);
+    let row = Vec2::new(ui.available_width(), 30.0);
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+        let yes = ui.add(theme::primary_button(yes)).clicked();
+        let no = ui.add(theme::secondary_button(no)).clicked();
+        (yes, no)
+    })
+    .inner
 }
 
 /// `path` cleaned, if it names an existing video, image or audio file by an absolute path.
