@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use tinicut_engine::timeline;
-use tinicut_model::{Clip, ClipKind, Keep, Layer, MediaClip, Project, TextClip, kind_for_path};
+use tinicut_model::{
+    Applied, Clip, ClipKind, EditCommand, EditError, Id, Keep, Layer, MediaClip, Project, TextClip, kind_for_path,
+};
 use tinicut_store::ExportStatus;
 use tinicut_store::requests::{FinishExportRequest, FormatInput, ImportProjectRequest, StartExportRequest};
 use uuid::Uuid;
@@ -440,51 +442,74 @@ impl StudioApp {
         self.selected = None;
     }
 
+    /// The id of the selected clip (giving ids first, in case the clip was added since the last frame).
+    fn selected_id(&mut self) -> Option<Id> {
+        self.project.ensure_ids();
+        let (l, c) = self.selected?;
+        Some(self.project.layers.get(l)?.clips.get(c)?.id().clone())
+    }
+
+    /// Runs an edit through the model's one edit path; on success, selects the clip it made.
+    fn edit(&mut self, command: EditCommand) -> Result<Applied, EditError> {
+        let done = tinicut_model::apply(&mut self.project, &command)?;
+        if let Some((l, c)) = done.created.as_ref().and_then(|id| self.project.find_clip(id)) {
+            self.selected = Some((l, c));
+            self.selected_layer = Some(l);
+        }
+        Ok(done)
+    }
+
+    /// Shows a refused edit: the app's own sentence for the common cases, the model's message otherwise.
+    fn refused(&mut self, err: EditError, outside: &str) {
+        match err {
+            EditError::OutsideClip { .. } => self.notify(outside),
+            other => self.error = Some(other.to_string()),
+        }
+    }
+
     pub fn delete_selected(&mut self) {
-        if let Some((l, c)) = self.selected.take()
-            && let Some(layer) = self.project.layers.get_mut(l)
-            && c < layer.clips.len()
-        {
-            layer.clips.remove(c);
+        let Some(clip) = self.selected_id() else { return };
+        self.selected = None;
+        if let Err(e) = self.edit(EditCommand::Delete { clip }) {
+            self.refused(e, "");
         }
     }
 
     pub fn split_selected(&mut self) {
-        let Some((l, c)) = self.selected else { return };
-        let Some(clip) = self.project.layers.get_mut(l).and_then(|layer| layer.clips.get_mut(c)) else {
-            return;
-        };
-        if let Some(right) = clip.split(self.playhead) {
-            self.project.layers[l].clips.insert(c + 1, right);
-            self.selected = Some((l, c + 1));
-        } else {
-            self.notify("Put the playhead inside the selected clip to split it");
+        let Some(clip) = self.selected_id() else { return };
+        if let Err(e) = self.edit(EditCommand::Split {
+            clip,
+            at: self.playhead,
+        }) {
+            self.refused(e, "Put the playhead inside the selected clip to split it");
         }
     }
 
     /// Deletes the part of the selected clip left (`Keep::Right`, Q) or right
     /// (`Keep::Left`, W) of the playhead.
     pub fn cut_selected(&mut self, keep: Keep) {
-        let Some((l, c)) = self.selected else { return };
-        let Some(layer) = self.project.layers.get_mut(l) else {
-            return;
-        };
-        if !layer.cut(c, self.playhead, keep) {
-            self.notify("Put the playhead inside the selected clip to cut it");
+        let Some(clip) = self.selected_id() else { return };
+        if let Err(e) = self.edit(EditCommand::Cut {
+            clip,
+            at: self.playhead,
+            keep,
+        }) {
+            self.refused(e, "Put the playhead inside the selected clip to cut it");
         }
     }
 
     /// Deletes the selected clip and moves the clips after it on its track left.
     pub fn ripple_delete_selected(&mut self) {
-        if let Some((l, c)) = self.selected.take()
-            && let Some(layer) = self.project.layers.get_mut(l)
-        {
-            layer.ripple_delete(c);
+        let Some(clip) = self.selected_id() else { return };
+        self.selected = None;
+        if let Err(e) = self.edit(EditCommand::RippleDelete { clip }) {
+            self.refused(e, "");
         }
     }
 
     /// Moves the selected video's sound onto an audio track of its own.
     pub fn extract_audio_selected(&mut self) {
+        self.project.ensure_ids();
         let Some((l, c)) = self.selected else { return };
         let Some(Clip::Video(m)) = self.project.layers.get(l).and_then(|layer| layer.clips.get(c)) else {
             self.notify("Select a video clip to extract its audio");
@@ -498,10 +523,10 @@ impl StudioApp {
                 return;
             }
         }
-        if let Some((tl, tc)) = self.project.extract_audio(l, c) {
-            self.selected = Some((tl, tc));
-            self.selected_layer = Some(tl);
-            self.notify("Audio extracted; the video is muted");
+        let clip = m.id.clone();
+        match self.edit(EditCommand::ExtractAudio { clip }) {
+            Ok(_) => self.notify("Audio extracted; the video is muted"),
+            Err(e) => self.refused(e, ""),
         }
     }
 
@@ -1180,6 +1205,8 @@ impl eframe::App for StudioApp {
             self.toasts(&ctx);
             return;
         }
+        // Clips added by drags, drops and the library get their ids here, so every command can name them.
+        self.project.ensure_ids();
         self.tick();
         self.shortcuts(&ctx);
         self.file_drops(&ctx);

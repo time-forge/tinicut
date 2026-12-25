@@ -90,8 +90,10 @@ model, engine, store, mcp ◀── tinicut-desktop          model, engine ◀�
   `Clip::trim_start`, `Project::extract_audio`, ...). The desktop holds the project, applies the edit, commits a
   snapshot to `history.rs` once the gesture ends (undo), and hands the new project to the preview worker. The engine only *renders* a
   project; it never decides what an edit means.
-- **Next (roadmap):** stable ids on layers and clips, and `EditCommand` + `apply(&mut Project, &EditCommand)` in the
-  model, so the UI, MCP tools and a future API share one edit path and agent edits get undo.
+- **One edit path:** layers and clips have stable ids (`Id`, `"l3"` / `"c12"`, never reused: `Project::next_id`),
+  and an edit is an `EditCommand` carried out by `tinicut_model::apply` (all or nothing, validated). The desktop's
+  split, cut, delete, ripple delete and extract audio already go through it; MCP tools and a future API will too.
+  Drags still call the model methods directly (one command per frame would be wasteful).
 - **Services** (store today): a trait (`StudioService`) and one implementation (`DefaultStudioService`) that takes its
   repositories as `Arc<dyn Trait>`. Only an app's startup code or `bootstrap.rs` names concrete types.
 - **Errors**: every error a caller can see comes from the crate's `errors.rs` catalog (`codes::XXX` constants,

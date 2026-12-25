@@ -5,6 +5,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+mod edit;
+mod id;
+
+pub use edit::{Applied, ClipProps, EditCommand, EditError, apply};
+pub use id::{CLIP_PREFIX, Id, LAYER_PREFIX};
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub output: Output,
@@ -13,6 +19,13 @@ pub struct Project {
     /// Imported media (the library panel), whether used on the timeline or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub library: Vec<PathBuf>,
+    /// The number the next generated id gets, so ids of deleted clips are never handed out again.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub next_id: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,6 +43,9 @@ fn default_fps() -> i32 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Layer {
+    /// Stable name for commands ([`Id`]); filled in by [`Project::ensure_ids`].
+    #[serde(default, skip_serializing_if = "Id::is_empty")]
+    pub id: Id,
     #[serde(default)]
     pub name: String,
     /// Overlapping clips on the same layer get an automatic crossfade.
@@ -71,6 +87,9 @@ pub enum Clip {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaClip {
+    /// Stable name for commands ([`Id`]); filled in by [`Project::ensure_ids`].
+    #[serde(default, skip_serializing_if = "Id::is_empty")]
+    pub id: Id,
     pub path: PathBuf,
     pub start: f64,
     pub duration: f64,
@@ -104,6 +123,9 @@ pub struct Rect {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextClip {
+    /// Stable name for commands ([`Id`]); filled in by [`Project::ensure_ids`].
+    #[serde(default, skip_serializing_if = "Id::is_empty")]
+    pub id: Id,
     pub text: String,
     pub start: f64,
     pub duration: f64,
@@ -142,6 +164,7 @@ impl Default for Project {
             },
             layers: Vec::new(),
             library: Vec::new(),
+            next_id: 0,
         }
     }
 }
@@ -149,6 +172,7 @@ impl Default for Project {
 impl MediaClip {
     pub fn new(path: PathBuf, start: f64, duration: f64) -> Self {
         Self {
+            id: Id::default(),
             path,
             start,
             duration,
@@ -165,6 +189,7 @@ impl MediaClip {
 impl TextClip {
     pub fn new(text: impl Into<String>, start: f64, duration: f64) -> Self {
         Self {
+            id: Id::default(),
             text: text.into(),
             start,
             duration,
@@ -188,6 +213,7 @@ impl Project {
         // Older projects have no library: list what the timeline uses.
         let used: Vec<PathBuf> = project.media_paths().cloned().collect();
         used.into_iter().for_each(|p| project.add_to_library(p));
+        project.ensure_ids();
         project.validate()?;
         Ok(project)
     }
@@ -310,6 +336,7 @@ impl Project {
 impl Layer {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            id: Id::default(),
             name: name.into(),
             auto_transition: false,
             hidden: false,
@@ -359,6 +386,20 @@ impl Clip {
         match self {
             Clip::Video(m) | Clip::Image(m) | Clip::Audio(m) => Some(m),
             Clip::Text(_) => None,
+        }
+    }
+
+    pub fn id(&self) -> &Id {
+        match self {
+            Clip::Video(m) | Clip::Image(m) | Clip::Audio(m) => &m.id,
+            Clip::Text(t) => &t.id,
+        }
+    }
+
+    pub fn id_mut(&mut self) -> &mut Id {
+        match self {
+            Clip::Video(m) | Clip::Image(m) | Clip::Audio(m) => &mut m.id,
+            Clip::Text(t) => &mut t.id,
         }
     }
 
@@ -487,6 +528,7 @@ impl Clip {
             return None;
         }
         let mut right = self.clone();
+        *right.id_mut() = Id::default(); // a new clip: `Project::ensure_ids` names it
         self.set_duration(offset);
         right.set_start(at);
         right.set_duration(duration - offset);
@@ -524,7 +566,8 @@ pub const MAX_EFFECTS: usize = 16;
 pub const MAX_EFFECT_LEN: usize = 256;
 
 /// What a cut at the playhead keeps of a clip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Keep {
     /// Delete what is left of the playhead (the Q key).
     Right,
@@ -581,6 +624,7 @@ impl Project {
             return None;
         };
         let audio = MediaClip {
+            id: Id::default(),
             rect: None,
             rotation: None,
             alpha: None,
@@ -602,9 +646,9 @@ impl Project {
         if let Clip::Video(m) = &mut self.layers[layer].clips[clip] {
             m.volume = Some(0.0);
         }
-        let clips = &mut self.layers[target].clips;
-        clips.push(Clip::Audio(audio));
-        Some((target, clips.len() - 1))
+        self.layers[target].clips.push(Clip::Audio(audio));
+        self.ensure_ids();
+        Some((target, self.layers[target].clips.len() - 1))
     }
 }
 

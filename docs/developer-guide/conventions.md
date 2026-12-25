@@ -20,8 +20,11 @@ project use cases, the `get_timeline` MCP tool.
   layer), a clip is at least `MIN_CLIP` long, a media clip stays inside its file. `Project::validate` checks them.
 - Times are `f64` seconds. `layers[0]` is the bottom layer.
 - The project JSON is a public format: new fields get `#[serde(default)]` so older files still load.
-- Coming next: ids on layers and clips and an `EditCommand` for every edit. Write new edits with plain-value arguments
-  so they can become a command.
+- Layers and clips have stable ids (`"l3"`, `"c12"`), never reused within a project. An edit from the UI, an agent or
+  an API is an `EditCommand` that names clips by id; `tinicut_model::apply` carries it out on a copy, checks the
+  result with `Project::validate` and only then keeps it, so a refused command changes nothing. A new edit gets a
+  method with plain-value arguments, a command variant and a test that a refused command leaves the project as it
+  was. A clip an edit makes gets a new id, never a copy of another clip's.
 
 ## Engine
 

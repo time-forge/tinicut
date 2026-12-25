@@ -41,7 +41,7 @@ the Agent popup and never logged. Deleting the file and turning the server off a
 | Tool | Returns |
 |---|---|
 | `app_info` | the app version and the open project's name, or that the user is on the home screen |
-| `get_timeline` | the open project as JSON: output format and layers from bottom to top with their clips (times in seconds); an error result when no project is open |
+| `get_timeline` | the open project as JSON: output format and layers from bottom to top with their clips (times in seconds), each layer and clip with its `id`; an error result when no project is open |
 
 ## Adding a tool
 
@@ -56,7 +56,7 @@ the Agent popup and never logged. Deleting the file and turning the server off a
 
 ## Next
 
-Editing tools (split, trim, move, add, delete, export) need stable clip ids and `EditCommand` in the model first. An
-agent's edit will be sent to the UI loop and applied there, so it lands in undo history and the preview like a user's
+Editing tools (split, trim, move, add, delete, export): each one builds an `EditCommand` that names clips by the ids
+`get_timeline` returns, so a tool holds no rule of its own. An agent's edit will be sent to the UI loop and applied there, so it lands in undo history and the preview like a user's
 edit. A stdio transport (`tinicut mcp`) for clients that only start a process is planned as well. See the
 [roadmap](roadmap.md).

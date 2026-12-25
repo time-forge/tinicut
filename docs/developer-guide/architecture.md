@@ -113,9 +113,7 @@ The UI thread never waits for slow work.
 
 ## Next steps
 
-1. Stable ids for layers and clips, so agents and the UI can name a clip across edits.
-2. `EditCommand` + `apply(&mut Project, &EditCommand)` in `tinicut-model`: one path for every edit, used by the UI,
-   the MCP tools and a future API.
-3. MCP editing tools on top of it; edits from agents go through the UI loop so they get undo.
+1. MCP editing tools on top of `EditCommand` (built: stable ids and `tinicut_model::apply`, used by the desktop's
+   discrete edits); edits from agents go through the UI loop so they get undo.
 
 The full list is in the [roadmap](../roadmap.md).

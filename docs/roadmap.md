@@ -16,25 +16,24 @@ what comes next. Larger items get a design before code.
 | CLI | headless render of a project file |
 | MCP | embedded server (off by default) with `app_info` and `get_timeline`; token, loopback, Origin checks |
 | Database | SQLite by default; store code, migrations and tests also run on PostgreSQL |
+| Edits | stable ids on layers and clips; `EditCommand` + `apply` in the model, used by the desktop's split, cut, delete, ripple delete and extract audio |
 | Security | project files checked on load and before GES sees them: limits on every value, an allow-list of effects; MCP token file private to the user |
 
 ## Next
 
-1. **Stable ids** for layers and clips.
-2. **`EditCommand`** + `apply(&mut Project, &EditCommand)` in the model: one path for every edit (UI, MCP, future API).
-3. **MCP editing tools** (split, trim, move, add media, delete, set properties, export) through the UI loop, with undo.
+1. **MCP editing tools** (split, trim, move, add media, delete, set properties, export) through the UI loop, with undo.
    Needs SEC-05 and SEC-06 ([security plan](security.md)).
-4. **Team library on PostgreSQL** in the desktop:
+2. **Team library on PostgreSQL** in the desktop:
    - a database URL setting (environment variable first, then a field in the app; password from the environment or
      the keychain, SEC-09);
    - the last save wins: two people editing the same project at once overwrite each other (decided: no version
      check);
    - media paths shared by the team (same mount on every machine) and a "relink media" dialog for missing files;
    - a user guide page for teams.
-5. **stdio MCP** (`tinicut mcp`) for clients that only start a process.
-6. **Packaging**: macOS app bundle with GStreamer inside, signed and notarized; Linux AppImage or Flatpak; Windows
+3. **stdio MCP** (`tinicut mcp`) for clients that only start a process.
+4. **Packaging**: macOS app bundle with GStreamer inside, signed and notarized; Linux AppImage or Flatpak; Windows
    installer. Release workflow on GitHub.
-7. More editing: keyframes, speed changes, more transitions, captions, audio ducking.
+5. More editing: keyframes, speed changes, more transitions, captions, audio ducking.
 
 ## Later, maybe
 

@@ -93,6 +93,8 @@ Projects live in a local SQLite library (`~/Library/Application Support/tinicut/
 ```
 
 - Times are seconds; paths are relative to the project file.
+- Layers and clips may carry an `"id"` (`"l1"`, `"c3"`); a file without ids gets them when it opens, and they are kept
+  on save.
 - `effects` takes GStreamer effect descriptions from an allowed list, e.g. `"videobalance saturation=0"`,
   `"videoflip method=horizontal-flip"`, `"agingtv"`, `"audioecho delay=200000000"`. Anything else (elements that
   write files or reach the network, unknown properties, parser syntax) is refused; the list is in

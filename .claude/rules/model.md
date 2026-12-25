@@ -30,8 +30,12 @@ crate, so the rules of an edit live here and nowhere else.
 - Layer order: `layers[0]` is the bottom (background); later layers draw on top. The engine maps this onto GES
   priorities; the model never knows about GES priority.
 - Paths in a saved file are relative to the project file; `normalize` is the one place that cleans a path.
-- **Next:** stable ids on layers and clips and an `EditCommand` enum with `apply(&mut Project, &EditCommand)`. New
-  edits should be written so they can become a command variant (take plain values, not UI types).
+- **Ids and commands** (`id.rs`, `edit.rs`): every layer and clip has an `Id`; `Project::ensure_ids` gives missing
+  or duplicate ones a new id from `next_id` (on load, in `apply`, after `extract_audio`; the desktop each frame).
+  An edit that makes a clip leaves its id empty (`Clip::split`'s right part) and lets `ensure_ids` name it; never
+  copy an id onto a new clip. `apply` works on a copy, validates and only then commits; a refused command is an
+  `EditError` with a `code()`. A new edit gets a method (plain values, not UI types), an `EditCommand` variant and a
+  test that a refused command leaves the project unchanged.
 
 ## Format compatibility
 
