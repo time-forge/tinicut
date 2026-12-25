@@ -126,6 +126,16 @@ flowchart LR
     cancel["Cancel button"] -. "AtomicBool" .-> pipe
 ```
 
+The export renders at the size the user picked: the worker gets the project scaled with `Project::scaled_to`, so
+titles and placements are drawn at that size, not enlarged afterwards.
+
+**Bitrate.** The video bitrate comes from `Quality::video_kbps` (pixels, frame rate and quality; 12 Mbit/s for 1080p
+at standard quality). Which H.264 encoder `encodebin` picks depends on the machine, so the MP4 profile sets the bitrate
+for each one through `element-properties`: `x264enc` and `vtenc_h264` in kbit/s, `openh264enc` in bit/s. VideoToolbox
+(`vtenc_h264`) ignores `bitrate` in its default average mode and follows `quality` instead, so it also gets
+`rate-control=cbr`. Without these settings, x264 uses a fixed 2 Mbit/s and VideoToolbox about 2 Mbit/s at 720p,
+whatever the size.
+
 When the export ends, its outcome (done, failed, cancelled) is written to the `exports` table ([database.md](database.md)).
 
 ## Background media analysis

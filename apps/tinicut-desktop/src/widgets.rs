@@ -416,6 +416,30 @@ pub fn badge(painter: &egui::Painter, pos: Pos2, align: egui::Align2, text: &str
     painter.galley(rect.min + Vec2::new(4.0, 1.0), galley, Color32::WHITE);
 }
 
+/// A sunken box (the app's background colour) for a list inside a dialog.
+pub fn well(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(theme::BG)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+/// The dialog's two buttons, on the right: the main one last. Returns which was clicked.
+pub fn dialog_buttons(ui: &mut egui::Ui, yes: &str, no: &str) -> (bool, bool) {
+    ui.add_space(16.0);
+    let row = Vec2::new(ui.available_width(), 30.0);
+    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let yes = ui.add(theme::primary_button(yes)).clicked();
+        let no = ui.add(theme::secondary_button(no)).clicked();
+        (yes, no)
+    })
+    .inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

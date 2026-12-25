@@ -21,6 +21,7 @@ Look and components: `docs/ui.md`. What the user sees and does: `docs/user-guide
 | `widgets.rs`, `theme.rs` | custom controls, colours, fonts, spacing |
 | `history.rs` | snapshot undo/redo |
 | `preview.rs`, `media.rs`, `export.rs`, `storage.rs` | workers (GStreamer, database) polled each frame |
+| `export_dialog.rs` | Export dialog and the resolution picker (also in the agent's export ask) |
 | `agent.rs` | Agent button and panel (`agent_panel`, also on Settings), MCP snapshot, agent edits on the UI loop |
 | `agent_requests.rs` | agent requests (projects, import, export) and the dialog that asks the user |
 

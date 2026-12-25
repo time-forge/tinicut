@@ -9,6 +9,9 @@ use eframe::egui;
 use tinicut_engine::{render, timeline};
 use tinicut_model::Project;
 
+/// Extension of exported files (MP4: H.264 + AAC).
+pub const EXPORT_EXTENSION: &str = "mp4";
+
 pub struct ExportJob {
     pub path: PathBuf,
     progress: Arc<AtomicU32>,
@@ -17,7 +20,8 @@ pub struct ExportJob {
 }
 
 impl ExportJob {
-    pub fn start(project: &Project, path: PathBuf, ctx: egui::Context) -> Self {
+    /// Renders `project` to `path` with `video_kbps` (kbit/s) for the picture, on its own thread.
+    pub fn start(project: &Project, path: PathBuf, video_kbps: u32, ctx: egui::Context) -> Self {
         let progress = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(None));
@@ -34,7 +38,7 @@ impl ExportJob {
                         .map_err(|e| anyhow::anyhow!("creating the folder {}: {e}", dir.display()))?;
                 }
                 let uri = timeline::file_uri(&project.output.path)?;
-                render::render(&built.timeline, &uri, Some(c), |pos, dur| {
+                render::render(&built.timeline, &uri, video_kbps, Some(c), |pos, dur| {
                     let permille = pos.nseconds() * 1000 / dur.nseconds().max(1);
                     p.store(permille.min(1000) as u32, Ordering::Relaxed);
                     ctx.request_repaint();
@@ -88,7 +92,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("new-folder/test-export.mp4");
 
-        let job = ExportJob::start(&project, out.clone(), egui::Context::default());
+        let job = ExportJob::start(&project, out.clone(), 2_000, egui::Context::default());
         let deadline = Instant::now() + Duration::from_secs(120);
         let result = loop {
             if let Some(r) = job.finished() {

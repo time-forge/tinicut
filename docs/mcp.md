@@ -65,7 +65,7 @@ the Agent popup and never logged. Deleting the file and turning the server off a
 | `open_project` | `id` | saves the open project, opens this one |
 | `create_project` | `name`, `width`?, `height`?, `fps`? | a new empty project, opened; its id |
 | `import_media` | `paths` (absolute, at most 50) | **asks the user**; then `{"imported": [{path, kind, duration}]}` |
-| `export_video` | `file_name`? | **the user picks where to save**; then `{"exporting": path}` |
+| `export_video` | `file_name`?, `resolution`? (`project`, `720p`, `1080p`, `2k`, `4k`), `quality`? (`standard`, `high`) | **the user picks where to save** (and may change the settings); then `{"exporting": path, "width", "height", "video_kbps"}` |
 | `export_status` | — | `{"state": "idle" / "running" / "done" / "failed", progress, path, error}` |
 
 Editing tools answer `{"ok": true, "created": "c12" | null}`, or an error result `{"error": CODE, "message": ...}`.
@@ -73,8 +73,9 @@ Codes: the model's (`CLIP_NOT_FOUND`, `LAYER_NOT_FOUND`, `OUTSIDE_CLIP`, `WRONG_
 (`NO_PROJECT`, `NO_ANSWER`, `NOT_ALLOWED`, `USER_DECLINED`). Times are seconds; ids come from `get_timeline`.
 
 Requests that touch files the user has not chosen wait for the user, up to 5 minutes
-(`apps/tinicut-desktop/src/agent_requests.rs`): `import_media` shows the files and asks; `export_video` lets the user
-pick the folder and file in a save dialog (the agent's name is only a suggestion, without folders). Imported files
+(`apps/tinicut-desktop/src/agent_requests.rs`): `import_media` shows the files and asks; `export_video` shows the
+size the agent asked for (the user may change it), then lets the user pick the folder and file in a save dialog (the
+agent's name is only a suggestion, without folders). A size past the frame limit is refused before asking. Imported files
 must be absolute paths to existing video, image or audio files; their durations are probed on the agent's thread,
 not the UI's.
 

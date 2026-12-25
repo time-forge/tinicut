@@ -10,6 +10,7 @@ mod agent_requests;
 mod app;
 mod canvas;
 mod export;
+mod export_dialog;
 mod history;
 mod home;
 mod inspector;

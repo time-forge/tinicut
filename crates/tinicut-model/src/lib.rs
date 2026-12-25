@@ -7,10 +7,12 @@ use serde::{Deserialize, Serialize};
 
 mod edit;
 mod id;
+mod resolution;
 mod subtitles;
 
 pub use edit::{Applied, ClipProps, EditCommand, EditError, apply};
 pub use id::{CLIP_PREFIX, Id, LAYER_PREFIX};
+pub use resolution::{MIN_VIDEO_KBPS, Quality, Resolution};
 pub use subtitles::{
     DEFAULT_SUBTITLE_SIZE, DEFAULT_SUBTITLE_Y, SUBTITLE_FONT, SUBTITLE_LAYER, Subtitle, parse_color, parse_srt,
 };

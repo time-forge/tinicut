@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use ges::prelude::*;
 use tinicut_engine::{render, timeline};
-use tinicut_model::Project;
+use tinicut_model::{Project, Quality};
 
 fn main() -> Result<()> {
     let path: PathBuf = std::env::args()
@@ -35,11 +35,19 @@ fn main() -> Result<()> {
     println!("timeline saved: {}", xges.display());
 
     println!("rendering {} ({}) ...", out.display(), built.timeline.duration());
-    render::render(&built.timeline, &timeline::file_uri(out)?, None, |pos, dur| {
-        let pct = pos.nseconds() as f64 / dur.nseconds().max(1) as f64 * 100.0;
-        print!("\r  {pct:5.1}%  {pos} / {dur}");
-        std::io::stdout().flush().ok();
-    })?;
+    let (out_w, out_h, fps) = (project.output.width, project.output.height, project.output.fps);
+    let video_kbps = Quality::Standard.video_kbps(out_w, out_h, fps);
+    render::render(
+        &built.timeline,
+        &timeline::file_uri(out)?,
+        video_kbps,
+        None,
+        |pos, dur| {
+            let pct = pos.nseconds() as f64 / dur.nseconds().max(1) as f64 * 100.0;
+            print!("\r  {pct:5.1}%  {pos} / {dur}");
+            std::io::stdout().flush().ok();
+        },
+    )?;
     println!("\ndone: {}", out.display());
     Ok(())
 }

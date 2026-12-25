@@ -29,7 +29,8 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use tinicut_model::{
-    Applied, Clip, ClipKind, ClipProps, EditCommand, EditError, Id, Keep, MediaClip, Rect, Subtitle, TextClip,
+    Applied, Clip, ClipKind, ClipProps, EditCommand, EditError, Id, Keep, MediaClip, Quality, Rect, Resolution,
+    Subtitle, TextClip,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -65,8 +66,12 @@ pub enum AppRequest {
     },
     /// Adds media files to the open project's library, once the user agrees.
     ImportMedia { paths: Vec<String> },
-    /// Renders the open project to MP4 where the user chooses (the agent suggests a file name).
-    Export { file_name: Option<String> },
+    /// Renders the open project to MP4 where the user chooses (the agent suggests a file name and a size).
+    Export {
+        file_name: Option<String>,
+        resolution: Resolution,
+        quality: Quality,
+    },
     /// The running or last export: progress, path, result.
     ExportStatus,
 }
@@ -330,6 +335,14 @@ pub struct ExportVideo {
     /// Suggested file name, e.g. "intro.mp4"; the user picks the folder and may change it.
     #[serde(default)]
     pub file_name: Option<String>,
+    /// Size to render at: "project" (default, the project's own size), "720p", "1080p", "2k" or "4k". Named by
+    /// the short side, so a portrait project stays portrait. The user may change it.
+    #[serde(default)]
+    pub resolution: Option<String>,
+    /// "standard" (default, for sharing) or "high" (about 1.5 times the bitrate, a bigger file). The bitrate grows
+    /// with the resolution by itself. The user may change it.
+    #[serde(default)]
+    pub quality: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -630,12 +643,33 @@ impl TinicutMcp {
     }
 
     #[tool(
-        description = "Renders the open project to an MP4 file. TiniCut asks the user where to save it (your \
-                          file name is the suggestion); the export then runs in the background: follow it with \
-                          export_status."
+        description = "Renders the open project to an MP4 file, at its own size or a resolution (720p, 1080p, \
+                          2k, 4k), standard or high quality. TiniCut asks the user where to save it (your file name is the suggestion; they may \
+                          change the size); the export then runs in the background: follow it with export_status."
     )]
     async fn export_video(&self, Parameters(p): Parameters<ExportVideo>) -> Result<CallToolResult, ErrorData> {
-        self.ask(AppRequest::Export { file_name: p.file_name }).await
+        let resolution = match p.resolution.as_deref().map(Resolution::from_name) {
+            None => Resolution::Project,
+            Some(Some(r)) => r,
+            Some(None) => {
+                let message = format!("Unknown resolution: use one of {}.", Resolution::names());
+                return Ok(error_result(EditError::INVALID, message));
+            }
+        };
+        let quality = match p.quality.as_deref().map(Quality::from_name) {
+            None => Quality::Standard,
+            Some(Some(q)) => q,
+            Some(None) => {
+                let message = format!("Unknown quality: use one of {}.", Quality::names());
+                return Ok(error_result(EditError::INVALID, message));
+            }
+        };
+        self.ask(AppRequest::Export {
+            file_name: p.file_name,
+            resolution,
+            quality,
+        })
+        .await
     }
 
     #[tool(
@@ -725,7 +759,8 @@ To make a video:
    and a title's size, position and colour.
 5. Subtitles: add_subtitles with each spoken line's words and times (keep a line under about 55 characters). \
    Skip it when the video already shows subtitles (made elsewhere and rendered in), or there will be two.
-6. get_timeline to check, then export_video (the user picks where to save) and export_status until done.",
+6. get_timeline to check, then export_video (the user picks where to save; pass resolution, e.g. \"1080p\" or \"4k\", \
+   when the user asked for a size: titles and placed clips scale with it; quality \"high\" only when asked) and export_status until done.",
         formats = tinicut_model::media_formats()
     )
 }
@@ -1061,6 +1096,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exports_default_to_the_project_size_and_refuse_unknown_sizes() {
+        let app = Editing::answering(Ok(serde_json::json!({})));
+        let mcp = TinicutMcp::new(app.clone());
+        mcp.export_video(Parameters(ExportVideo {
+            file_name: None,
+            resolution: None,
+            quality: None,
+        }))
+        .await
+        .unwrap();
+        for (resolution, quality, hint) in [(Some("8k"), None, "4k"), (None, Some("ultra"), "high")] {
+            let bad = ExportVideo {
+                file_name: None,
+                resolution: resolution.map(Into::into),
+                quality: quality.map(Into::into),
+            };
+            let result = mcp.export_video(Parameters(bad)).await.unwrap();
+            assert_eq!(text_of(&result)["error"], EditError::INVALID);
+            assert!(text_of(&result)["message"].as_str().unwrap().contains(hint));
+        }
+        assert_eq!(
+            *app.requests.lock().unwrap(),
+            [AppRequest::Export {
+                file_name: None,
+                resolution: Resolution::Project,
+                quality: Quality::Standard,
+            }],
+            "the unknown size never reached the app"
+        );
+    }
+
+    #[tokio::test]
     async fn project_and_export_tools_ask_the_app() {
         let app = Editing::answering(Ok(serde_json::json!([{ "id": "p1", "name": "Intro" }])));
         let mcp = TinicutMcp::new(app.clone());
@@ -1087,6 +1154,8 @@ mod tests {
         .unwrap();
         mcp.export_video(Parameters(ExportVideo {
             file_name: Some("shark.mp4".into()),
+            resolution: Some("4K".into()),
+            quality: Some("high".into()),
         }))
         .await
         .unwrap();
@@ -1106,7 +1175,9 @@ mod tests {
                     paths: vec!["/r/intro.mp4".into(), "/r/song.mp3".into()]
                 },
                 AppRequest::Export {
-                    file_name: Some("shark.mp4".into())
+                    file_name: Some("shark.mp4".into()),
+                    resolution: Resolution::Uhd,
+                    quality: Quality::High,
                 },
                 AppRequest::ExportStatus,
             ]

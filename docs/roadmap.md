@@ -12,7 +12,7 @@ what comes next. Larger items get a design before code.
 | Inspector | transform (scale, position, rotation, align), opacity, volume, effects, text style, project format |
 | Undo | snapshot undo/redo, one step per gesture |
 | Library | home screen, project list in SQLite, autosave, import/export of project files, trash, duplicate |
-| Export | MP4 (H.264 + AAC) in the background with progress and cancel; export history |
+| Export | MP4 (H.264 + AAC) in the background with progress and cancel; resolution 720p to 4K (rendered at that size), standard or high quality (bitrate set on every H.264 encoder); export history |
 | CLI | headless render of a project file |
 | MCP | embedded server (off by default): `app_info`, `get_timeline`, 12 editing tools applied through the UI loop with undo, project tools (list, open, create), `import_media` and `export_video` (both need the user's OK in the app), `export_status`; token, loopback, Origin checks |
 | Database | SQLite by default; store code, migrations and tests also run on PostgreSQL |

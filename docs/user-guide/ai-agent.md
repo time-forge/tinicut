@@ -40,7 +40,7 @@ The address is `127.0.0.1:4517` unless that port is taken; the popup always show
 | `set_clip_properties` | volume, opacity, rotation, position and size; a title's words, size, position and colour |
 | `list_projects`, `open_project`, `create_project` | see your projects, open one (the open one is saved first), or start a new one |
 | `import_media` | add files to the project's media: **TiniCut asks you first** and lists the files |
-| `export_video`, `export_status` | export to MP4: **you choose where to save it**; the agent can follow the progress |
+| `export_video`, `export_status` | export to MP4 at a size and quality the agent suggests (720p to 4K, standard or high; you can change them): **you choose where to save it**; the agent can follow the progress |
 
 Each edit shows a notice ("Agent: split") and is one step of undo: **⌘Z** takes it back. An agent cannot edit while
 you are dragging a clip. It places only files that are in the project's media, and it adds new files there only

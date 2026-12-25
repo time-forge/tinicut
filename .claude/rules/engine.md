@@ -50,6 +50,8 @@ pipelines on worker threads. Pipelines and why they look like this: `docs/media-
 ## Export and media workers
 
 - Export runs `render` on its own thread with progress and cancel through channels; the UI never waits for it.
+- `render` takes the video bitrate; `ENCODER_BITRATES` sets it on every H.264 encoder `encodebin` may pick (each in its
+  own unit; VideoToolbox also needs `rate-control=cbr` or it ignores the bitrate). A new encoder goes in that list.
 - Thumbnails and waveforms (`media.rs`) use plain pipelines (`uridecodebin` → `appsink`), one job at a time, and cache
   results by path.
 

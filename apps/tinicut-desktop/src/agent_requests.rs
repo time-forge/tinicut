@@ -7,17 +7,20 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, CornerRadius, FontId, Layout, Margin, RichText, Sense, Vec2};
+use eframe::egui::{self, CornerRadius, FontId, RichText, Sense, Vec2};
 use serde_json::{Value, json};
 use tinicut_mcp::{AppRequest, EditRefused};
-use tinicut_model::ClipKind;
+use tinicut_model::{ClipKind, MAX_FRAME};
 use tinicut_store::requests::{CreateProjectRequest, FormatInput, ListProjectsQuery};
 use uuid::Uuid;
 
 use crate::agent::Reply;
 use crate::app::StudioApp;
+use crate::export::EXPORT_EXTENSION;
+use crate::export_dialog::ExportSettings;
 use crate::theme::{self, icon};
 use crate::timeline_view::{clip_color, kind_icon};
+use crate::widgets;
 
 /// How long a request that needs the user waits for an answer.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(300);
@@ -25,15 +28,14 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(300);
 pub const MAX_IMPORT: usize = 50;
 /// Characters kept of a suggested export file name.
 const MAX_FILE_NAME: usize = 100;
-const EXPORT_EXTENSION: &str = "mp4";
 
 /// What the agent wants the user to agree to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     /// Add these media files to the project.
     Import(Vec<PathBuf>),
-    /// Export the project; the file name the agent suggests (a name only, never a folder).
-    Export(String),
+    /// Export the project at these settings; the file name the agent suggests (a name only, never a folder).
+    Export { name: String, settings: ExportSettings },
 }
 
 /// A request waiting for the user, with where its answer goes.
@@ -125,7 +127,11 @@ impl StudioApp {
                 self.open_for_agent(created.id).map(Handled::Now)
             }
             AppRequest::ImportMedia { paths } => self.ask_import(paths),
-            AppRequest::Export { file_name } => {
+            AppRequest::Export {
+                file_name,
+                resolution,
+                quality,
+            } => {
                 if self.home.is_some() {
                     return Err(EditRefused::NoProject);
                 }
@@ -137,8 +143,19 @@ impl StudioApp {
                         "An export is already running; follow it with export_status.",
                     ));
                 }
+                if !resolution.fits(&self.project.output) {
+                    let (w, h) = resolution.size(&self.project.output);
+                    return Err(not_allowed(format!(
+                        "{} would be {w}×{h} for this project, past the {MAX_FRAME}-pixel limit: choose a smaller size.",
+                        resolution.name()
+                    )));
+                }
                 let name = export_file_name(file_name.as_deref(), &self.project_name);
-                Ok(Handled::Ask(Ask::Export(name)))
+                let settings = ExportSettings {
+                    resolution: *resolution,
+                    quality: *quality,
+                };
+                Ok(Handled::Ask(Ask::Export { name, settings }))
             }
             AppRequest::ExportStatus => Ok(Handled::Now(self.export_status())),
         }
@@ -247,11 +264,14 @@ impl StudioApp {
                 self.notify(format!("Agent added {} file(s) to the media", files.len()));
                 Ok(imported(&files))
             }
-            (Ask::Export(_), Answer::ExportTo(path)) => {
-                self.start_export_to(path.clone());
+            (Ask::Export { settings, .. }, Answer::ExportTo(path)) => {
+                self.start_export_to(path.clone(), settings);
                 if self.export.is_some() {
                     self.notify("Agent: exporting");
-                    Ok(json!({ "exporting": path }))
+                    let output = &self.project.output;
+                    let (width, height) = settings.resolution.size(output);
+                    let video_kbps = settings.video_kbps(output);
+                    Ok(json!({ "exporting": path, "width": width, "height": height, "video_kbps": video_kbps }))
                 } else {
                     Err(not_allowed(
                         self.error.clone().unwrap_or_else(|| "The export did not start.".into()),
@@ -271,7 +291,9 @@ impl StudioApp {
             return;
         }
         ctx.request_repaint_after(Duration::from_secs(1));
-        let ask = pending.ask.clone();
+        let mut ask = pending.ask.clone();
+        let output = self.project.output.clone();
+        let seconds = self.project.duration();
         let left = pending.deadline.saturating_duration_since(Instant::now()).as_secs();
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("agent-ask"))
@@ -295,7 +317,7 @@ impl StudioApp {
                     });
                 });
                 ui.add_space(14.0);
-                match &ask {
+                match &mut ask {
                     Ask::Import(files) => {
                         let count = match files.len() {
                             1 => "1 file".to_string(),
@@ -303,7 +325,7 @@ impl StudioApp {
                         };
                         ui.label(format!("Add {count} to this project's media?"));
                         ui.add_space(6.0);
-                        well(ui, |ui| {
+                        widgets::well(ui, |ui| {
                             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                                 for file in files {
                                     file_row(ui, file);
@@ -316,28 +338,30 @@ impl StudioApp {
                                 .small()
                                 .color(theme::TEXT_DIM),
                         );
-                        let (yes, no) = choices(ui, "Add files", "Don't add");
+                        let (yes, no) = widgets::dialog_buttons(ui, "Add files", "Don't add");
                         if yes {
                             answer = Some(Answer::Allow);
                         } else if no {
                             answer = Some(Answer::Decline);
                         }
                     }
-                    Ask::Export(name) => {
+                    Ask::Export { name, settings } => {
                         ui.label("Export this project to a video file?");
                         ui.add_space(6.0);
-                        well(ui, |ui| file_row(ui, Path::new(name)));
+                        widgets::well(ui, |ui| file_row(ui, Path::new(name)));
+                        ui.add_space(10.0);
+                        crate::export_dialog::settings_picker(ui, settings, &output, seconds);
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new("You choose the folder and the name in the next step.")
                                 .small()
                                 .color(theme::TEXT_DIM),
                         );
-                        let (yes, no) = choices(ui, "Choose where…", "Cancel");
+                        let (yes, no) = widgets::dialog_buttons(ui, "Choose where…", "Cancel");
                         if yes
                             && let Some(path) = rfd::FileDialog::new()
                                 .add_filter("MP4", &[EXPORT_EXTENSION])
-                                .set_file_name(name)
+                                .set_file_name(name.as_str())
                                 .save_file()
                         {
                             answer = Some(Answer::ExportTo(path));
@@ -347,6 +371,9 @@ impl StudioApp {
                     }
                 }
             });
+        if let Some(pending) = &mut self.agent_ask {
+            pending.ask = ask; // the size the user picked
+        }
         if answer.is_none() && modal.should_close() {
             answer = Some(Answer::Decline);
         }
@@ -367,18 +394,6 @@ fn badge(ui: &mut egui::Ui, glyph: &str) {
         FontId::proportional(20.0),
         theme::ACCENT,
     );
-}
-
-/// A sunken box (the app's background colour) for a list inside a dialog.
-fn well(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(theme::BG)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui);
-        });
 }
 
 /// One file: its kind as a coloured tile, its name, and the folder it is in.
@@ -409,18 +424,6 @@ fn file_row(ui: &mut egui::Ui, path: &Path) {
                 .on_hover_text(path.display().to_string());
         });
     });
-}
-
-/// The dialog's two buttons, on the right: the main one last. Returns which was clicked.
-fn choices(ui: &mut egui::Ui, yes: &str, no: &str) -> (bool, bool) {
-    ui.add_space(16.0);
-    let row = Vec2::new(ui.available_width(), 30.0);
-    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-        let yes = ui.add(theme::primary_button(yes)).clicked();
-        let no = ui.add(theme::secondary_button(no)).clicked();
-        (yes, no)
-    })
-    .inner
 }
 
 /// `path` cleaned, if it names an existing video, image or audio file by an absolute path.
@@ -480,6 +483,8 @@ fn no_library() -> EditRefused {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
+
+    use tinicut_model::{Quality, Resolution};
 
     use super::*;
 
@@ -594,7 +599,7 @@ mod tests {
         assert!(!app.project.is_imported(&video));
 
         // A second request that needs the user while the first one waits.
-        let (busy, _) = ask(&mut app, AppRequest::Export { file_name: None });
+        let (busy, _) = ask(&mut app, export(None, Resolution::Project));
         assert_eq!(busy.unwrap().unwrap_err().code(), EditRefused::NOT_ALLOWED);
 
         app.answer_ask(Answer::Allow);
@@ -652,23 +657,25 @@ mod tests {
     fn exports_need_the_user_to_pick_the_file() {
         let (mut app, _dir) = app_with_db();
         now(&mut app, create("Shark", None)).unwrap();
-        let empty = now(&mut app, AppRequest::Export { file_name: None });
+        let empty = now(&mut app, export(None, Resolution::Project));
         assert_eq!(empty.unwrap_err().code(), EditRefused::NOT_ALLOWED, "nothing to export");
 
         app.project.layers.push(tinicut_model::Layer::new("title"));
         app.project.layers[0]
             .clips
             .push(tinicut_model::Clip::Text(tinicut_model::TextClip::new("Hi", 0.0, 1.0)));
-        let (answer, waiting) = ask(
-            &mut app,
-            AppRequest::Export {
-                file_name: Some("../../.ssh/key".into()),
-            },
-        );
+        let (answer, waiting) = ask(&mut app, export(Some("../../.ssh/key"), Resolution::Uhd));
         assert!(answer.is_none());
+        let asked = Ask::Export {
+            name: "key.mp4".into(),
+            settings: ExportSettings {
+                resolution: Resolution::Uhd,
+                quality: Quality::Standard,
+            },
+        };
         assert!(
-            matches!(&app.agent_ask, Some(p) if p.ask == Ask::Export("key.mp4".into())),
-            "a name, no folder"
+            matches!(&app.agent_ask, Some(p) if p.ask == asked),
+            "a name, no folder; the size the agent asked for"
         );
         app.answer_ask(Answer::Decline);
         assert_eq!(waiting.try_recv().unwrap().unwrap_err(), EditRefused::Declined);
@@ -687,15 +694,30 @@ mod tests {
         app.project.layers[0]
             .clips
             .push(tinicut_model::Clip::Text(tinicut_model::TextClip::new("Hi", 0.0, 1.0)));
-        let (_, waiting) = ask(
-            &mut app,
-            AppRequest::Export {
-                file_name: Some("shark".into()),
-            },
-        );
+        // Placed in pixels of the 320×240 frame: scaled with the export.
+        let mut logo = tinicut_model::MediaClip::new(crate::repo_root().join("assets/logo.png"), 0.0, 1.0);
+        logo.rect = Some(tinicut_model::Rect {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 50,
+        });
+        let mut logos = tinicut_model::Layer::new("logo");
+        logos.clips.push(tinicut_model::Clip::Image(logo));
+        app.project.layers.push(logos);
+        let before = app.project.clone();
+        let (_, waiting) = ask(&mut app, export(Some("shark"), Resolution::Hd));
         let out = dir.path().join("picked/shark.mp4");
         app.answer_ask(Answer::ExportTo(out.clone()));
-        assert_eq!(waiting.try_recv().unwrap().unwrap()["exporting"], json!(out));
+        let started = waiting.try_recv().unwrap().unwrap();
+        assert_eq!(started["exporting"], json!(out));
+        assert_eq!(
+            (started["width"].clone(), started["height"].clone()),
+            (json!(960), json!(720))
+        );
+        let kbps = Quality::Standard.video_kbps(960, 720, app.project.output.fps);
+        assert_eq!(started["video_kbps"], json!(kbps));
+        assert_eq!(app.project, before, "the project keeps its own size");
 
         let deadline = Instant::now() + Duration::from_secs(60);
         let state = loop {
@@ -707,7 +729,39 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         };
         assert_eq!(state["state"], "done", "{state}");
-        assert!(std::fs::metadata(&out).unwrap().len() > 0);
+        let uri = tinicut_engine::timeline::file_uri(&out).unwrap();
+        let asset = ges::UriClipAsset::request_sync(&uri).unwrap();
+        let info = ges::prelude::UriClipAssetExt::info(&asset);
+        let video = &info.video_streams()[0];
+        assert_eq!((video.width(), video.height()), (960, 720), "rendered at 720p");
+        // Constant bitrate: the file is about bitrate × length (1 s), not the encoder's own default.
+        let expected = u64::from(kbps) * 1000 / 8;
+        let size = std::fs::metadata(&out).unwrap().len();
+        assert!(
+            size > expected / 2 && size < expected * 2,
+            "{size} bytes for {expected} expected"
+        );
+    }
+
+    #[test]
+    fn a_size_too_big_for_the_project_is_refused() {
+        let (mut app, _dir) = app_with_db();
+        now(&mut app, create("Banner", Some((7680, 720)))).unwrap();
+        app.project.layers.push(tinicut_model::Layer::new("title"));
+        app.project.layers[0]
+            .clips
+            .push(tinicut_model::Clip::Text(tinicut_model::TextClip::new("Hi", 0.0, 1.0)));
+        let refused = now(&mut app, export(None, Resolution::Uhd));
+        assert_eq!(refused.unwrap_err().code(), EditRefused::NOT_ALLOWED);
+        assert!(app.agent_ask.is_none());
+    }
+
+    fn export(file_name: Option<&str>, resolution: Resolution) -> AppRequest {
+        AppRequest::Export {
+            file_name: file_name.map(Into::into),
+            resolution,
+            quality: Quality::Standard,
+        }
     }
 
     #[test]

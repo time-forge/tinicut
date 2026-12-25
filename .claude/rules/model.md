@@ -38,6 +38,10 @@ crate, so the rules of an edit live here and nowhere else.
   test that a refused command leaves the project unchanged.
 - **Subtitles** (`subtitles.rs`): `Subtitle` lines, `parse_srt`, `parse_color`, `AddSubtitles` (a new top layer or a
   given one; all lines or none). Pure string parsing: no file reading here, callers pass the SRT text.
+- **Export settings** (`resolution.rs`): `Quality::video_kbps` gives the bitrate for a size; `Resolution` names a size
+  by the short side; `Project::scaled_to` scales what is
+  placed in pixels (`MediaClip::rect`). A new field in pixels must be scaled there too, with a test; titles and
+  unplaced clips follow the frame size in the engine.
 
 ## Format compatibility
 

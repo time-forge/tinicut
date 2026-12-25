@@ -15,6 +15,7 @@ use tinicut_store::requests::{FinishExportRequest, FormatInput, ImportProjectReq
 use uuid::Uuid;
 
 use crate::export::ExportJob;
+use crate::export_dialog::ExportSettings;
 use crate::history::History;
 use crate::home::Home;
 use crate::media::MediaCache;
@@ -86,6 +87,8 @@ pub struct StudioApp {
     pub text_sizes: crate::canvas::TextSizes,
     /// An agent's request waiting for the user (import, export).
     pub agent_ask: Option<crate::agent_requests::PendingAsk>,
+    /// The Export dialog is open, with the size chosen so far.
+    pub export_setup: Option<ExportSettings>,
     /// How the last export of this session ended, for agents asking.
     pub last_export: Option<(PathBuf, Result<(), String>)>,
     /// Cached media lengths (seconds) by file.
@@ -130,6 +133,7 @@ impl StudioApp {
             selected: None,
             text_sizes: Default::default(),
             agent_ask: None,
+            export_setup: None,
             last_export: None,
             selected_layer: None,
             playhead: 0.0,
@@ -840,25 +844,25 @@ impl StudioApp {
         self.poll_export();
     }
 
+    /// Opens the Export dialog (`export_dialog.rs`).
     fn start_export(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("MP4", &["mp4"])
-            .set_file_name("export.mp4")
-            .save_file()
-        else {
-            return;
-        };
-        self.start_export_to(path);
+        self.export_setup = Some(ExportSettings::default());
     }
 
-    /// Exports to `path`, a file the user picked.
-    pub(crate) fn start_export_to(&mut self, path: PathBuf) {
+    /// Exports to `path`, a file the user picked, at `settings` (the project itself keeps its size).
+    pub(crate) fn start_export_to(&mut self, path: PathBuf, settings: ExportSettings) {
+        let (width, height) = settings.resolution.size(&self.project.output);
+        let project = self.project.scaled_to(width, height);
+        if let Err(e) = project.validate() {
+            self.error = Some(format!("{e:#}"));
+            return;
+        }
         if let Some(p) = &mut self.preview {
             p.pause();
         }
         self.export_record = None;
         if let (Some(store), Some(id)) = (&self.storage, self.project_id) {
-            let out = &self.project.output;
+            let out = &project.output;
             let request = StartExportRequest {
                 output_path: path.to_string_lossy().into_owned(),
                 format: FormatInput {
@@ -872,7 +876,8 @@ impl StudioApp {
                 Err(e) => self.error = Some(format!("{e:#}")),
             }
         }
-        self.export = Some(ExportJob::start(&self.project, path, self.ctx.clone()));
+        let video_kbps = settings.quality.video_kbps(width, height, project.output.fps);
+        self.export = Some(ExportJob::start(&project, path, video_kbps, self.ctx.clone()));
     }
 
     /// Writes how an export ended into its history record.
@@ -1284,6 +1289,7 @@ impl eframe::App for StudioApp {
             .frame(egui::Frame::new().fill(theme::PANEL))
             .show(ui, |ui| self.preview_area(ui));
         self.toasts(&ctx);
+        self.export_dialog(&ctx);
         self.agent_ask_dialog(&ctx);
 
         let pointer_down = ctx.input(|i| i.pointer.any_down());
@@ -1539,7 +1545,13 @@ mod tests {
             .unwrap()
             .save(root.join("out/ui-agent-import.png"))
             .unwrap();
-        let ask = crate::agent_requests::Ask::Export("n8n intro.mp4".into());
+        let ask = crate::agent_requests::Ask::Export {
+            name: "n8n intro.mp4".into(),
+            settings: ExportSettings {
+                resolution: tinicut_model::Resolution::Uhd,
+                ..ExportSettings::default()
+            },
+        };
         harness.state_mut().agent_ask = Some(crate::agent_requests::PendingAsk::new(ask, reply));
         settle(&mut harness);
         harness
@@ -1548,6 +1560,13 @@ mod tests {
             .save(root.join("out/ui-agent-export.png"))
             .unwrap();
         harness.state_mut().agent_ask = None;
+        harness.state_mut().export_setup = Some(ExportSettings {
+            resolution: tinicut_model::Resolution::Qhd,
+            quality: tinicut_model::Quality::High,
+        });
+        settle(&mut harness);
+        harness.render().unwrap().save(root.join("out/ui-export.png")).unwrap();
+        harness.state_mut().export_setup = None;
 
         // The project list, with a few more projects and one in the trash.
         {
