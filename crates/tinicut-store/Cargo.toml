@@ -1,0 +1,33 @@
+[package]
+name = "tinicut-store"
+description = "TiniCut's storage (projects, media bin, export history) on the shared libs: kernel, ddd, db."
+license = "AGPL-3.0-or-later"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["sqlite"]
+sqlite = ["db/sqlite"]
+postgres = ["db/postgres"]
+# in-memory repositories, for service tests
+testing = ["ddd/testing"]
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+db.workspace = true
+ddd.workspace = true
+kernel.workspace = true
+sea-orm.workspace = true
+sea-orm-migration.workspace = true
+uuid.workspace = true
+validator.workspace = true
+
+[dev-dependencies]
+tinicut-store = { path = ".", features = ["testing"] }
+db = { workspace = true, features = ["testing", "sqlite", "postgres"] }
+tokio.workspace = true
+
+[lints]
+workspace = true

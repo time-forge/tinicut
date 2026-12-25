@@ -1,0 +1,20 @@
+[package]
+name = "tinicut-cli"
+description = "TiniCut command line: renders a JSON project to MP4 without the desktop app."
+license = "AGPL-3.0-or-later"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tinicut"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+ges.workspace = true
+tinicut-engine.workspace = true
+tinicut-model.workspace = true
+
+[lints]
+workspace = true

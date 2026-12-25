@@ -1,0 +1,17 @@
+[package]
+name = "tinicut-engine"
+description = "TiniCut's media engine on GStreamer Editing Services: builds GES timelines from projects and renders them."
+license = "AGPL-3.0-or-later"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ges.workspace = true
+gst.workspace = true
+gst-pbutils.workspace = true
+tinicut-model.workspace = true
+
+[lints]
+workspace = true

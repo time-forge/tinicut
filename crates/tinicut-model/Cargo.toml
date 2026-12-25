@@ -1,0 +1,15 @@
+[package]
+name = "tinicut-model"
+description = "TiniCut's project model: layers, clips and the edits on them. Pure data, no media engine, no UI."
+license = "AGPL-3.0-or-later"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

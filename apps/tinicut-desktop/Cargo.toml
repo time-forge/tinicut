@@ -1,0 +1,39 @@
+[package]
+name = "tinicut-desktop"
+description = "TiniCut: a multi-layer video editor for the desktop, built on GStreamer Editing Services and egui."
+license = "AGPL-3.0-or-later"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tinicut-desktop"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+eframe.workspace = true
+egui-phosphor.workspace = true
+ges.workspace = true
+gst.workspace = true
+gst-app.workspace = true
+gst-audio.workspace = true
+gst-video.workspace = true
+kernel.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
+tinicut-engine.workspace = true
+tinicut-mcp.workspace = true
+tinicut-model.workspace = true
+tinicut-store.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

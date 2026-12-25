@@ -1,0 +1,50 @@
+# cargo-deny: security advisories, licenses, banned crates, sources.
+# Run: cargo deny check   (cargo install --locked cargo-deny)
+
+[graph]
+all-features = true
+
+[advisories]
+# Vulnerabilities always fail. Unmaintained crates fail only when a workspace crate depends on them directly.
+unmaintained = "workspace"
+yanked = "deny"
+ignore = [
+    # chrono is unmaintained (no fix possible). SeaORM and sea-query depend on it, so dropping it from our own crates
+    # would not remove it. Revisit when SeaORM moves to jiff or time. Tracked in docs/security.md (SEC-10).
+    { id = "RUSTSEC-2026-0543", reason = "pulled in by SeaORM; no maintained replacement in its API yet" },
+]
+
+[licenses]
+# Licenses allowed in the dependency tree. They must be compatible with AGPL-3.0-or-later (TiniCut's crates and apps)
+# and, for crates used by libs/, with MIT OR Apache-2.0: only permissive licenses, plus MPL-2.0 (file-level copyleft)
+# and font licenses for the fonts egui embeds. No GPL or LGPL dependency.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "MPL-2.0",
+    "CDLA-Permissive-2.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+confidence-threshold = 0.9
+
+# Our own crates are not published (publish = false); their licenses are set in each Cargo.toml.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

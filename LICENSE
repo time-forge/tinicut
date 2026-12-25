@@ -1,0 +1,18 @@
+Copyright (c) 2026 The TiniCut contributors
+
+TiniCut is licensed in two parts:
+
+- Everything under `libs/` (kernel, ddd, db, web) is dual licensed under the
+  MIT License or the Apache License, Version 2.0, at your option.
+  See libs/LICENSE-MIT and libs/LICENSE-APACHE.
+
+- Everything else (crates/, apps/ and the rest of this repository) is licensed
+  under the GNU Affero General Public License, version 3 or (at your option)
+  any later version. See LICENSE-AGPL.
+
+Third-party components keep their own licenses. Each crate's Cargo.toml states
+its license in the `license` field.
+
+Unless you explicitly state otherwise, any contribution you submit for
+inclusion is licensed as above: under MIT OR Apache-2.0 for libs/, under
+AGPL-3.0-or-later elsewhere, without any additional terms or conditions.

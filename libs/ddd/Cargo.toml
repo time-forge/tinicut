@@ -1,0 +1,22 @@
+[package]
+name = "ddd"
+description = "DDD building blocks: Entity, AggregateRoot, Repository<T>, PageRequest. No ORM, no web."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+
+[features]
+# InMemoryRepository<T>: a Repository<T> in a HashMap, for fast service tests
+testing = []
+
+[dependencies]
+async-trait.workspace = true
+kernel.workspace = true
+
+[dev-dependencies]
+ddd = { path = ".", features = ["testing"] }
+tokio.workspace = true
+
+[lints]
+workspace = true

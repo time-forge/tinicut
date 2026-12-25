@@ -1,0 +1,32 @@
+[package]
+name = "db"
+description = "Database connection for SQLite, Postgres and MySQL (chosen at runtime by URL), plus error helpers."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["sqlite", "postgres"]
+sqlite = ["sea-orm/sqlx-sqlite"]
+postgres = ["sea-orm/sqlx-postgres"]
+mysql = ["sea-orm/sqlx-mysql"]
+# test helpers: a temporary SQLite file, plus Postgres when TEST_POSTGRES_URL is set
+testing = ["dep:tempfile"]
+
+[dependencies]
+async-trait.workspace = true
+ddd.workspace = true
+kernel.workspace = true
+sea-orm.workspace = true
+tempfile = { workspace = true, optional = true }
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+db = { path = ".", features = ["testing"] }
+tokio.workspace = true
+
+[lints]
+workspace = true
