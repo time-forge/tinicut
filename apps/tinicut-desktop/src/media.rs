@@ -309,8 +309,8 @@ fn waveform(uri: &str) -> Result<Vec<f32>> {
     while let Ok(sample) = sink.pull_sample() {
         let Some(buffer) = sample.buffer() else { continue };
         let Ok(map) = buffer.map_readable() else { continue };
-        for chunk in map.as_slice().chunks_exact(4) {
-            let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]).abs();
+        for chunk in map.as_slice().as_chunks::<4>().0 {
+            let v = f32::from_le_bytes(*chunk).abs();
             current = current.max(v);
             filled += 1;
             if filled == bucket {

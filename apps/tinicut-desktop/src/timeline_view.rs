@@ -362,8 +362,8 @@ impl StudioApp {
         }
 
         // Hidden tracks are dimmed.
-        for layer in 0..n {
-            if self.project.layers[layer].hidden {
+        for (layer, track) in self.project.layers.iter().enumerate().take(n) {
+            if track.hidden {
                 let r = Rect::from_min_size(Pos2::new(origin_x, row_top(layer)), Vec2::new(width, ROW_H));
                 painter.rect_filled(r, 0.0, Color32::from_black_alpha(140));
             }

@@ -59,11 +59,14 @@ jobs:
         run: ./scripts/make-assets.sh
       - name: Test
         # xvfb: a display for the desktop crate's window-system code; GStreamer runs headless.
-        run: xvfb-run -a cargo test --workspace --locked
+        run: xvfb-run -a cargo test --workspace --locked --no-fail-fast
 
   test-macos:
     name: Tests (macOS)
+    # Hosted macOS runners are scarce (jobs can wait long or not be picked up): run on main only, not on every PR.
+    if: github.event_name == 'push'
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -72,7 +75,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Sample media
         run: ./scripts/make-assets.sh
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
 
   deny:
     name: Licenses and advisories

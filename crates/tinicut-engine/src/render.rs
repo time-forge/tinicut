@@ -44,8 +44,19 @@ pub fn render(
     pipeline.set_timeline(timeline)?;
     pipeline.set_render_settings(out_uri, &mp4_profile())?;
     pipeline.set_mode(ges::PipelineFlags::RENDER)?;
-    pipeline.set_state(gst::State::Playing)?;
     let bus = pipeline.bus().context("pipeline has no bus")?;
+    if pipeline.set_state(gst::State::Playing).is_err() {
+        // The bus says which element failed and why; the state change error alone does not.
+        let detail = bus
+            .pop_filtered(&[gst::MessageType::Error])
+            .and_then(|msg| match msg.view() {
+                gst::MessageView::Error(err) => Some(format!("{}: {}", err.error(), err.debug().unwrap_or_default())),
+                _ => None,
+            })
+            .unwrap_or_else(|| "no detail from GStreamer".into());
+        let _ = pipeline.set_state(gst::State::Null);
+        bail!("the export pipeline did not start ({detail})");
+    }
 
     let result = loop {
         if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {

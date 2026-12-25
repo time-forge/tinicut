@@ -28,6 +28,11 @@ impl ExportJob {
         std::thread::spawn(move || {
             let outcome = (|| -> anyhow::Result<()> {
                 let built = timeline::build(&project)?;
+                // GStreamer's file sink does not create folders.
+                if let Some(dir) = project.output.path.parent() {
+                    std::fs::create_dir_all(dir)
+                        .map_err(|e| anyhow::anyhow!("creating the folder {}: {e}", dir.display()))?;
+                }
                 let uri = timeline::file_uri(&project.output.path)?;
                 render::render(&built.timeline, &uri, Some(c), |pos, dur| {
                     let permille = pos.nseconds() * 1000 / dur.nseconds().max(1);
@@ -79,8 +84,9 @@ mod tests {
         let _gst = crate::gst_test_lock();
         tinicut_engine::init().unwrap();
         let project = Project::load(&dir.join("projects/demo.json")).unwrap();
-        let out = dir.join("out/test-export.mp4");
-        let _ = std::fs::remove_file(&out);
+        // A folder that does not exist yet (as `out/` on a fresh checkout): the export creates it.
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("new-folder/test-export.mp4");
 
         let job = ExportJob::start(&project, out.clone(), egui::Context::default());
         let deadline = Instant::now() + Duration::from_secs(120);
