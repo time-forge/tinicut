@@ -28,7 +28,9 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use serde::Deserialize;
-use tinicut_model::{Applied, Clip, ClipKind, ClipProps, EditCommand, EditError, Id, Keep, MediaClip, Rect, TextClip};
+use tinicut_model::{
+    Applied, Clip, ClipKind, ClipProps, EditCommand, EditError, Id, Keep, MediaClip, Rect, Subtitle, TextClip,
+};
 use tokio_util::sync::CancellationToken;
 
 /// What the server can see of the running app. The desktop app implements it
@@ -41,6 +43,32 @@ pub trait Workspace: Send + Sync + 'static {
     /// Applies an agent's edit in the app, the way a user's edit is applied (undo, preview), and waits for the
     /// result. Called off the async runtime ([`tokio::task::spawn_blocking`]), so it may block.
     fn edit(&self, command: EditCommand) -> Result<Applied, EditRefused>;
+    /// Asks the app for something that is not a timeline edit (projects, media, export) and waits for its answer,
+    /// as JSON. Requests that read or write files the user has not chosen wait for the user to agree. Called off the
+    /// async runtime, so it may block.
+    fn request(&self, request: AppRequest) -> Result<serde_json::Value, EditRefused>;
+}
+
+/// What an agent can ask of the app besides timeline edits.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppRequest {
+    /// The projects in the library (not the trash).
+    ListProjects,
+    /// Opens a project from the library (the open one is saved first).
+    OpenProject { id: String },
+    /// Makes an empty project in the library and opens it. Format fields left out take the app's default.
+    CreateProject {
+        name: String,
+        width: Option<i32>,
+        height: Option<i32>,
+        fps: Option<i32>,
+    },
+    /// Adds media files to the open project's library, once the user agrees.
+    ImportMedia { paths: Vec<String> },
+    /// Renders the open project to MP4 where the user chooses (the agent suggests a file name).
+    Export { file_name: Option<String> },
+    /// The running or last export: progress, path, result.
+    ExportStatus,
 }
 
 /// Why the app did not apply an agent's edit.
@@ -54,12 +82,15 @@ pub enum EditRefused {
     NotAllowed(String),
     /// The model refused the command.
     Refused(EditError),
+    /// The user said no (import, export).
+    Declined,
 }
 
 impl EditRefused {
     pub const NO_PROJECT: &'static str = "NO_PROJECT";
     pub const NO_ANSWER: &'static str = "NO_ANSWER";
     pub const NOT_ALLOWED: &'static str = "NOT_ALLOWED";
+    pub const DECLINED: &'static str = "USER_DECLINED";
 
     /// A stable code agents can branch on; the model's own code for a refused command.
     pub fn code(&self) -> &'static str {
@@ -68,6 +99,7 @@ impl EditRefused {
             EditRefused::NoAnswer => Self::NO_ANSWER,
             EditRefused::NotAllowed(_) => Self::NOT_ALLOWED,
             EditRefused::Refused(e) => e.code(),
+            EditRefused::Declined => Self::DECLINED,
         }
     }
 
@@ -79,6 +111,7 @@ impl EditRefused {
                 .into(),
             EditRefused::NotAllowed(why) => why.clone(),
             EditRefused::Refused(e) => e.to_string(),
+            EditRefused::Declined => "The user said no in TiniCut. Do not ask again unless they tell you to.".into(),
         }
     }
 }
@@ -179,7 +212,7 @@ pub struct AddMedia {
     pub inpoint: f64,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct AddText {
     /// Id of the layer, e.g. "l3".
     pub layer: String,
@@ -189,6 +222,47 @@ pub struct AddText {
     pub start: f64,
     /// Length in seconds.
     pub duration: f64,
+    /// Font size, 6 to 300 (default 40). Sizes scale with the frame width; subtitles read well at 16.
+    #[serde(default)]
+    pub font_size: Option<f64>,
+    /// Horizontal centre, 0 (left edge) to 1 (right edge); default 0.5.
+    #[serde(default)]
+    pub x: Option<f64>,
+    /// Vertical centre, 0 (top) to 1 (bottom); default 0.5. Subtitles sit around 0.9.
+    #[serde(default)]
+    pub y: Option<f64>,
+    /// Colour as "#RRGGBB" or "#AARRGGBB"; default white.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SubtitleLine {
+    /// The words, at most about 55 characters per line at the default size; "\n" breaks the line.
+    pub text: String,
+    /// When it shows, in seconds.
+    pub start: f64,
+    /// When it goes, in seconds.
+    pub end: f64,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AddSubtitles {
+    /// The lines, each with its words and start and end in seconds. Give `lines` or `srt`, not both.
+    #[serde(default)]
+    pub lines: Option<Vec<SubtitleLine>>,
+    /// The contents of an SRT file (not a path).
+    #[serde(default)]
+    pub srt: Option<String>,
+    /// Id of the layer to put them on; leave out for a new "Subtitles" layer on top.
+    #[serde(default)]
+    pub layer: Option<String>,
+    /// Font size, 6 to 300; default 16 (a line of about 60 characters fits across).
+    #[serde(default)]
+    pub font_size: Option<f64>,
+    /// Vertical centre of the lines, 0 (top) to 1 (bottom); default 0.9.
+    #[serde(default)]
+    pub y: Option<f64>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -210,6 +284,52 @@ pub struct SetProps {
     /// Text clips: the words.
     #[serde(default)]
     pub text: Option<String>,
+    /// Text clips: font size, 6 to 300.
+    #[serde(default)]
+    pub font_size: Option<f64>,
+    /// Text clips: horizontal centre, 0 (left) to 1 (right).
+    #[serde(default)]
+    pub x: Option<f64>,
+    /// Text clips: vertical centre, 0 (top) to 1 (bottom).
+    #[serde(default)]
+    pub y: Option<f64>,
+    /// Text clips: colour as "#RRGGBB" or "#AARRGGBB".
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProjectId {
+    /// Id of the project, from list_projects.
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CreateProject {
+    /// Name shown in the project list (1 to 100 characters).
+    pub name: String,
+    /// Output width in pixels (16 to 7680); default 1280.
+    #[serde(default)]
+    pub width: Option<i32>,
+    /// Output height in pixels (16 to 7680); default 720.
+    #[serde(default)]
+    pub height: Option<i32>,
+    /// Frames per second (1 to 120); default 30.
+    #[serde(default)]
+    pub fps: Option<i32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ImportMedia {
+    /// Absolute paths of video, image or audio files (at most 50).
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExportVideo {
+    /// Suggested file name, e.g. "intro.mp4"; the user picks the folder and may change it.
+    #[serde(default)]
+    pub file_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -375,10 +495,58 @@ impl TinicutMcp {
                           `created`."
     )]
     async fn add_text_clip(&self, Parameters(p): Parameters<AddText>) -> Result<CallToolResult, ErrorData> {
-        let clip = Clip::Text(TextClip::new(p.text, p.start, p.duration));
+        let color = match p.color.as_deref().map(color) {
+            Some(Err(bad)) => return Ok(bad),
+            Some(Ok(c)) => Some(c),
+            None => None,
+        };
+        let mut text = TextClip::new(p.text, p.start, p.duration);
+        // Out of range sizes clamp here; positions are checked by the model.
+        if let Some(size) = p.font_size {
+            text.set_font_size(size);
+        }
+        text.x = p.x.unwrap_or(text.x);
+        text.y = p.y.unwrap_or(text.y);
+        text.color = color.unwrap_or(text.color);
         self.edit(EditCommand::AddClip {
             layer: p.layer.into(),
-            clip,
+            clip: Clip::Text(text),
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Adds subtitles: `lines` (each {text, start, end} in seconds) or `srt` (the contents of an \
+                          SRT file). They go on a new \"Subtitles\" layer on top (its id is `created`) or on `layer`, \
+                          centred near the bottom (y 0.9), size 16. All lines or none: overlapping lines are \
+                          refused."
+    )]
+    async fn add_subtitles(&self, Parameters(p): Parameters<AddSubtitles>) -> Result<CallToolResult, ErrorData> {
+        let lines = match (p.lines, p.srt) {
+            (Some(lines), None) => lines
+                .into_iter()
+                .map(|l| Subtitle {
+                    text: l.text,
+                    start: l.start,
+                    end: l.end,
+                })
+                .collect(),
+            (None, Some(srt)) => match tinicut_model::parse_srt(&srt) {
+                Ok(lines) => lines,
+                Err(why) => {
+                    return Ok(error_result(
+                        EditError::INVALID,
+                        format!("The SRT text does not read: {why}."),
+                    ));
+                }
+            },
+            _ => return Ok(error_result(EditError::INVALID, "Give either `lines` or `srt`.".into())),
+        };
+        self.edit(EditCommand::AddSubtitles {
+            layer: p.layer.map(Id::new),
+            lines,
+            font_size: p.font_size,
+            y: p.y,
         })
         .await
     }
@@ -409,6 +577,14 @@ impl TinicutMcp {
             }),
             rotation: p.rotation,
             text: p.text,
+            font_size: p.font_size,
+            x: p.x,
+            y: p.y,
+            color: match p.color.as_deref().map(color) {
+                Some(Err(bad)) => return Ok(bad),
+                Some(Ok(c)) => Some(c),
+                None => None,
+            },
         };
         self.edit(EditCommand::SetProps {
             clip: p.clip.into(),
@@ -416,9 +592,74 @@ impl TinicutMcp {
         })
         .await
     }
+
+    #[tool(
+        description = "The projects in the user's library: id, name, format (width, height, fps), duration in \
+                          seconds, last change; and which one is open."
+    )]
+    async fn list_projects(&self) -> Result<CallToolResult, ErrorData> {
+        self.ask(AppRequest::ListProjects).await
+    }
+
+    #[tool(description = "Opens a project from list_projects in the editor. The open project is saved first.")]
+    async fn open_project(&self, Parameters(p): Parameters<ProjectId>) -> Result<CallToolResult, ErrorData> {
+        self.ask(AppRequest::OpenProject { id: p.id }).await
+    }
+
+    #[tool(
+        description = "Makes a new empty project in the library and opens it. Optional output format: width and \
+                          height in pixels (e.g. 1080 x 1920 for a vertical video), fps. Returns its id."
+    )]
+    async fn create_project(&self, Parameters(p): Parameters<CreateProject>) -> Result<CallToolResult, ErrorData> {
+        self.ask(AppRequest::CreateProject {
+            name: p.name,
+            width: p.width,
+            height: p.height,
+            fps: p.fps,
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Adds video, image or audio files (absolute paths; formats in the server instructions) to \
+                          the open project's media, after the user agrees in TiniCut (they may take a while). \
+                          Returns each file's kind and duration in seconds; then place them with add_media_clip."
+    )]
+    async fn import_media(&self, Parameters(p): Parameters<ImportMedia>) -> Result<CallToolResult, ErrorData> {
+        self.ask(AppRequest::ImportMedia { paths: p.paths }).await
+    }
+
+    #[tool(
+        description = "Renders the open project to an MP4 file. TiniCut asks the user where to save it (your \
+                          file name is the suggestion); the export then runs in the background: follow it with \
+                          export_status."
+    )]
+    async fn export_video(&self, Parameters(p): Parameters<ExportVideo>) -> Result<CallToolResult, ErrorData> {
+        self.ask(AppRequest::Export { file_name: p.file_name }).await
+    }
+
+    #[tool(
+        description = "The running or last export of this session: state (idle, running, done, failed), \
+                          progress 0..1, the file and the error if it failed."
+    )]
+    async fn export_status(&self) -> Result<CallToolResult, ErrorData> {
+        self.ask(AppRequest::ExportStatus).await
+    }
 }
 
 impl TinicutMcp {
+    /// Hands `request` to the app off the async runtime; its JSON answer is the tool result.
+    async fn ask(&self, request: AppRequest) -> Result<CallToolResult, ErrorData> {
+        let workspace = self.workspace.clone();
+        let answer = tokio::task::spawn_blocking(move || workspace.request(request))
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        Ok(match answer {
+            Ok(body) => CallToolResult::success(vec![ContentBlock::text(body.to_string())]),
+            Err(refused) => error_result(refused.code(), refused.message()),
+        })
+    }
+
     /// Hands `command` to the app off the async runtime and turns the answer into a tool result.
     async fn edit(&self, command: EditCommand) -> Result<CallToolResult, ErrorData> {
         let workspace = self.workspace.clone();
@@ -435,6 +676,16 @@ impl TinicutMcp {
     }
 }
 
+/// A colour argument as ARGB, or the error result for one that does not read.
+fn color(text: &str) -> Result<u32, CallToolResult> {
+    tinicut_model::parse_color(text).ok_or_else(|| {
+        error_result(
+            EditError::INVALID,
+            format!("`{text}` is not a colour; use \"#RRGGBB\" or \"#AARRGGBB\"."),
+        )
+    })
+}
+
 /// `{"error": CODE, "message": "..."}` as an error result an agent can act on.
 fn error_result(code: &str, message: String) -> CallToolResult {
     let body = serde_json::json!({ "error": code, "message": message });
@@ -446,12 +697,37 @@ impl ServerHandler for TinicutMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("tinicut", env!("CARGO_PKG_VERSION")))
-            .with_instructions(
-                "TiniCut is a desktop video editor. These tools see and edit the project open in the app. \
-                 Start with get_timeline to learn its layers and clips and their ids; editing tools name clips \
-                 and layers by those ids. Times are seconds. Each edit is one undo step for the user.",
-            )
+            .with_instructions(instructions())
     }
+}
+
+/// What an agent reads when it connects: how to make a video with these tools, from a request as short as "make a
+/// 30 second intro about X", without the user knowing file formats or commands.
+fn instructions() -> String {
+    format!(
+        "TiniCut is a desktop video editor; these tools see and edit the project open in the app. \
+         Times are seconds; clips and layers are named by the ids get_timeline shows. Each edit is one undo step \
+         for the user, who watches the timeline while you work.
+
+To make a video:
+1. create_project (or list_projects + open_project). Pick the size from the request: 1920x1080 landscape, \
+   1080x1920 vertical.
+2. Make the media as files on disk with your own tools (shell, scripts): pictures, voice-over, sound effects, \
+   music. TiniCut reads these formats: {formats}. Files stay where they are (the project only points to them), \
+   so put them in a folder that will last, not a temporary one. No voice-over service at hand? On macOS: \
+   `say -o line1.wav --data-format=LEI16@22050 \"text\"` (plain `say -o x.aiff` makes a file TiniCut cannot \
+   read). ffmpeg makes pictures (gradients, drawtext), tones and noise.
+3. import_media with absolute paths; the user agrees in TiniCut. Its answer gives each file's duration: use it to \
+   place clips one after another.
+4. add_layer for each kind of content (layers are drawn bottom to top: pictures first, titles last), then \
+   add_media_clip and add_text_clip. Clips on one layer must not overlap; put clips that play together on \
+   different layers. set_clip_properties sets volume (music under speech about 0.2-0.3), opacity, position, \
+   and a title's size, position and colour.
+5. Subtitles: add_subtitles with each spoken line's words and times (keep a line under about 55 characters). \
+   Skip it when the video already shows subtitles (made elsewhere and rendered in), or there will be two.
+6. get_timeline to check, then export_video (the user picks where to save) and export_status until done.",
+        formats = tinicut_model::media_formats()
+    )
 }
 
 /// A running HTTP server. Dropping it stops the server.
@@ -576,6 +852,9 @@ mod tests {
         fn edit(&self, _command: EditCommand) -> Result<Applied, EditRefused> {
             Err(EditRefused::NoProject)
         }
+        fn request(&self, _request: AppRequest) -> Result<serde_json::Value, EditRefused> {
+            Err(EditRefused::NoProject)
+        }
     }
 
     fn app() -> axum::Router {
@@ -606,6 +885,29 @@ mod tests {
             req = req.header(header::ORIGIN, o);
         }
         req.body(Body::from(body.to_string())).unwrap()
+    }
+
+    /// An agent that only gets "make a video about X" learns the whole way from the server's instructions.
+    #[test]
+    fn the_instructions_teach_an_agent_the_workflow() {
+        let info = TinicutMcp::new(Arc::new(Fixed(None))).get_info();
+        let text = info.instructions.expect("instructions");
+        for needed in [
+            "create_project",
+            "import_media",
+            "absolute",
+            "add_media_clip",
+            "add_subtitles",
+            "export_video",
+            "say -o",
+            "already",
+            tinicut_model::media_formats().as_str(),
+        ] {
+            assert!(
+                text.contains(needed),
+                "the instructions should mention `{needed}`:\n{text}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -639,14 +941,24 @@ mod tests {
         open: bool,
         answer: Result<Applied, EditRefused>,
         got: std::sync::Mutex<Vec<EditCommand>>,
+        requests: std::sync::Mutex<Vec<AppRequest>>,
+        app_answer: Result<serde_json::Value, EditRefused>,
     }
 
     impl Editing {
         fn new(answer: Result<Applied, EditRefused>) -> Arc<Self> {
+            Self::with(answer, Ok(serde_json::json!({ "ok": true })))
+        }
+        fn answering(app_answer: Result<serde_json::Value, EditRefused>) -> Arc<Self> {
+            Self::with(Ok(Applied::default()), app_answer)
+        }
+        fn with(answer: Result<Applied, EditRefused>, app_answer: Result<serde_json::Value, EditRefused>) -> Arc<Self> {
             Arc::new(Self {
                 open: true,
                 answer,
                 got: Default::default(),
+                requests: Default::default(),
+                app_answer,
             })
         }
         fn commands(&self) -> Vec<EditCommand> {
@@ -665,6 +977,153 @@ mod tests {
             self.got.lock().unwrap().push(command);
             self.answer.clone()
         }
+        fn request(&self, request: AppRequest) -> Result<serde_json::Value, EditRefused> {
+            self.requests.lock().unwrap().push(request);
+            self.app_answer.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn subtitles_come_from_lines_or_srt() {
+        let app = Editing::new(made("l9"));
+        let mcp = TinicutMcp::new(app.clone());
+        let lines = AddSubtitles {
+            lines: Some(vec![SubtitleLine {
+                text: "Meet n8n.".into(),
+                start: 0.3,
+                end: 4.0,
+            }]),
+            ..AddSubtitles::default()
+        };
+        let result = mcp.add_subtitles(Parameters(lines)).await.unwrap();
+        assert_eq!(text_of(&result)["created"], "l9");
+        let srt = AddSubtitles {
+            srt: Some("1\n00:00:00,300 --> 00:00:04,000\nMeet n8n.\n".into()),
+            layer: Some("l2".into()),
+            font_size: Some(24.0),
+            y: Some(0.85),
+            ..AddSubtitles::default()
+        };
+        mcp.add_subtitles(Parameters(srt)).await.unwrap();
+        let line = Subtitle {
+            text: "Meet n8n.".into(),
+            start: 0.3,
+            end: 4.0,
+        };
+        assert_eq!(
+            app.commands(),
+            [
+                EditCommand::AddSubtitles {
+                    layer: None,
+                    lines: vec![line.clone()],
+                    font_size: None,
+                    y: None
+                },
+                EditCommand::AddSubtitles {
+                    layer: Some("l2".into()),
+                    lines: vec![line],
+                    font_size: Some(24.0),
+                    y: Some(0.85)
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_subtitles_and_colors_never_reach_the_app() {
+        let app = Editing::new(Ok(Applied::default()));
+        let mcp = TinicutMcp::new(app.clone());
+        for bad in [
+            AddSubtitles::default(),
+            AddSubtitles {
+                srt: Some("not an srt".into()),
+                ..AddSubtitles::default()
+            },
+            AddSubtitles {
+                srt: Some("1\n00:00:00,000 --> 00:00:01,000\nA\n".into()),
+                lines: Some(vec![]),
+                ..AddSubtitles::default()
+            },
+        ] {
+            let result = mcp.add_subtitles(Parameters(bad)).await.unwrap();
+            assert_eq!(text_of(&result)["error"], EditError::INVALID);
+        }
+        let red = SetProps {
+            clip: "c1".into(),
+            color: Some("red".into()),
+            ..SetProps::default()
+        };
+        assert_eq!(
+            text_of(&mcp.set_clip_properties(Parameters(red)).await.unwrap())["error"],
+            EditError::INVALID
+        );
+        assert!(app.commands().is_empty());
+    }
+
+    #[tokio::test]
+    async fn project_and_export_tools_ask_the_app() {
+        let app = Editing::answering(Ok(serde_json::json!([{ "id": "p1", "name": "Intro" }])));
+        let mcp = TinicutMcp::new(app.clone());
+        let listed = mcp.list_projects().await.unwrap();
+        assert_eq!(
+            text_of(&listed),
+            serde_json::json!([{ "id": "p1", "name": "Intro" }]),
+            "the app's answer as is"
+        );
+        mcp.open_project(Parameters(ProjectId { id: "p1".into() }))
+            .await
+            .unwrap();
+        let create = CreateProject {
+            name: "Shark".into(),
+            width: Some(1080),
+            height: Some(1920),
+            fps: None,
+        };
+        mcp.create_project(Parameters(create)).await.unwrap();
+        mcp.import_media(Parameters(ImportMedia {
+            paths: vec!["/r/intro.mp4".into(), "/r/song.mp3".into()],
+        }))
+        .await
+        .unwrap();
+        mcp.export_video(Parameters(ExportVideo {
+            file_name: Some("shark.mp4".into()),
+        }))
+        .await
+        .unwrap();
+        mcp.export_status().await.unwrap();
+        assert_eq!(
+            *app.requests.lock().unwrap(),
+            [
+                AppRequest::ListProjects,
+                AppRequest::OpenProject { id: "p1".into() },
+                AppRequest::CreateProject {
+                    name: "Shark".into(),
+                    width: Some(1080),
+                    height: Some(1920),
+                    fps: None
+                },
+                AppRequest::ImportMedia {
+                    paths: vec!["/r/intro.mp4".into(), "/r/song.mp3".into()]
+                },
+                AppRequest::Export {
+                    file_name: Some("shark.mp4".into())
+                },
+                AppRequest::ExportStatus,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_user_who_says_no_is_an_error_result() {
+        let mcp = TinicutMcp::new(Editing::answering(Err(EditRefused::Declined)));
+        let result = mcp
+            .import_media(Parameters(ImportMedia {
+                paths: vec!["/r/a.mp4".into()],
+            }))
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(text_of(&result)["error"], EditRefused::DECLINED);
     }
 
     fn text_of(result: &CallToolResult) -> serde_json::Value {
@@ -803,6 +1262,10 @@ mod tests {
             text: "Hello".into(),
             start: 0.0,
             duration: 3.0,
+            font_size: Some(30.0),
+            y: Some(0.9),
+            color: Some("#FFD700".into()),
+            ..AddText::default()
         };
         mcp.add_text_clip(Parameters(text)).await.unwrap();
         let commands = app.commands();
@@ -821,6 +1284,10 @@ mod tests {
         };
         assert_eq!((video.start, video.duration, video.inpoint), (1.0, 2.0, 0.5));
         assert_eq!(words.text, "Hello");
+        assert_eq!(
+            (words.font_size(), words.x, words.y, words.color),
+            (30.0, 0.5, 0.9, 0xFFFF_D700)
+        );
 
         let unknown = AddMedia {
             layer: "l1".into(),

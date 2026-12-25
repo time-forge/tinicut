@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use eframe::egui;
-use tinicut_mcp::{EditRefused, HttpServer, Workspace};
+use tinicut_mcp::{AppRequest, EditRefused, HttpServer, Workspace};
 use tinicut_model::{Applied, Clip, EditCommand, Project};
 
 use crate::app::StudioApp;
@@ -26,10 +26,19 @@ pub const PORT: u16 = 4517;
 /// How long an agent's edit waits for the UI loop.
 const EDIT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// An agent's edit on its way to the UI loop, with where to send the answer.
-struct Job {
-    command: EditCommand,
-    reply: mpsc::Sender<Result<Applied, EditRefused>>,
+/// Where the answer to an agent's request goes.
+pub type Reply = mpsc::Sender<Result<serde_json::Value, EditRefused>>;
+
+/// An agent's edit or request on its way to the UI loop, with where to send the answer.
+enum Job {
+    Edit {
+        command: EditCommand,
+        reply: mpsc::Sender<Result<Applied, EditRefused>>,
+    },
+    Request {
+        request: AppRequest,
+        reply: Reply,
+    },
 }
 
 /// What agents see: the open project's name and JSON, and the way to the UI loop for edits.
@@ -47,15 +56,54 @@ impl Snapshot {
             return Err(EditRefused::NoProject);
         }
         let (reply, answer) = mpsc::channel();
+        self.send(Job::Edit { command, reply })?;
+        answer.recv_timeout(timeout).unwrap_or(Err(EditRefused::NoAnswer))
+    }
+
+    /// Sends `request` to the UI loop and waits for its answer: longer when the user has to answer.
+    fn request_within(&self, request: AppRequest, timeout: Duration) -> Result<serde_json::Value, EditRefused> {
+        let probe = matches!(request, AppRequest::ImportMedia { .. });
+        let (reply, answer) = mpsc::channel();
+        self.send(Job::Request { request, reply })?;
+        let mut value = answer.recv_timeout(timeout).unwrap_or(Err(EditRefused::NoAnswer))?;
+        if probe {
+            add_durations(&mut value);
+        }
+        Ok(value)
+    }
+
+    fn send(&self, job: Job) -> Result<(), EditRefused> {
         self.jobs
             .lock()
             .map_err(|_| EditRefused::NoAnswer)?
-            .send(Job { command, reply })
+            .send(job)
             .map_err(|_| EditRefused::NoAnswer)?;
         if let Some(ctx) = self.repaint.lock().ok().and_then(|c| c.clone()) {
             ctx.request_repaint();
         }
-        answer.recv_timeout(timeout).unwrap_or(Err(EditRefused::NoAnswer))
+        Ok(())
+    }
+}
+
+/// Each imported file's length in seconds (`null` for images), probed here on the agent's thread, not the UI's.
+fn add_durations(value: &mut serde_json::Value) {
+    let Some(files) = value.get_mut("imported").and_then(|v| v.as_array_mut()) else {
+        return;
+    };
+    for file in files {
+        let duration = file
+            .get("path")
+            .and_then(|p| p.as_str())
+            .and_then(|p| tinicut_engine::timeline::probe_duration(Path::new(p)).ok().flatten());
+        file["duration"] = serde_json::json!(duration);
+    }
+}
+
+/// Requests the user answers in a dialog wait this long; the rest as long as an edit.
+fn timeout_for(request: &AppRequest) -> Duration {
+    match request {
+        AppRequest::ImportMedia { .. } | AppRequest::Export { .. } => crate::agent_requests::ASK_TIMEOUT,
+        _ => EDIT_TIMEOUT,
     }
 }
 
@@ -68,6 +116,10 @@ impl Workspace for Snapshot {
     }
     fn edit(&self, command: EditCommand) -> Result<Applied, EditRefused> {
         self.edit_within(command, EDIT_TIMEOUT)
+    }
+    fn request(&self, request: AppRequest) -> Result<serde_json::Value, EditRefused> {
+        let timeout = timeout_for(&request);
+        self.request_within(request, timeout)
     }
 }
 
@@ -218,58 +270,70 @@ impl StudioApp {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(360.0);
-                ui.label(egui::RichText::new("Connect to AI agent").font(theme::heading(13.5)));
-                ui.label(
-                    egui::RichText::new(
-                        "Lets AI agents on this computer (Claude Code, Cursor, …) read and edit the open project \
-                         over MCP. Their edits show as notices and ⌘Z undoes them. Only this machine can \
-                         connect, with the token below.",
-                    )
-                    .small()
-                    .color(theme::TEXT_DIM),
-                );
-                ui.add_space(6.0);
-                let mut want = on;
-                ui.horizontal(|ui| {
-                    crate::widgets::switch(ui, &mut want);
-                    ui.label(if on { "On" } else { "Off" });
-                });
-                if want != on {
-                    self.agent.set_on(want);
-                }
-                if let Some(e) = &self.agent.error {
-                    ui.label(egui::RichText::new(e).small().color(theme::DANGER));
-                }
-                if let Some(server) = &self.agent.server {
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(server.url()).monospace());
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("Add it to Claude Code:")
-                            .small()
-                            .color(theme::TEXT_DIM),
-                    );
-                    let command = server.claude_command();
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(&command).monospace().small())
-                            .wrap()
-                            .selectable(true),
-                    );
-                    if ui.button(format!("{}  Copy command", icon::COPY)).clicked() {
-                        ui.ctx().copy_text(command);
-                        self.notify("Command copied");
-                    }
-                }
+                self.agent_panel(ui);
             });
     }
 
-    /// Per frame: applies the edits agents sent and answers them.
+    /// The Agent settings: what it does, the switch, the URL and the command for Claude Code. Shown in the
+    /// Agent popup and on the Settings page of the home screen.
+    pub fn agent_panel(&mut self, ui: &mut egui::Ui) {
+        let on = self.agent.is_on();
+        ui.label(egui::RichText::new("Connect to AI agent").font(theme::heading(13.5)));
+        ui.label(
+            egui::RichText::new(
+                "Lets AI agents on this computer (Claude Code, Cursor, …) work with your projects over MCP: \
+                 list, open and create them, and edit the open one. Their edits show as notices and ⌘Z \
+                 undoes them. Only this machine can connect, with the token below.",
+            )
+            .small()
+            .color(theme::TEXT_DIM),
+        );
+        ui.add_space(6.0);
+        let mut want = on;
+        ui.horizontal(|ui| {
+            crate::widgets::switch(ui, &mut want);
+            ui.label(if on { "On" } else { "Off" });
+        });
+        if want != on {
+            self.agent.set_on(want);
+        }
+        if let Some(e) = &self.agent.error {
+            ui.label(egui::RichText::new(e).small().color(theme::DANGER));
+        }
+        if let Some(server) = &self.agent.server {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(server.url()).monospace());
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Add it to Claude Code:")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+            let command = server.claude_command();
+            ui.add(
+                egui::Label::new(egui::RichText::new(&command).monospace().small())
+                    .wrap()
+                    .selectable(true),
+            );
+            if ui.button(format!("{}  Copy command", icon::COPY)).clicked() {
+                ui.ctx().copy_text(command);
+                self.notify("Command copied");
+            }
+        }
+    }
+
+    /// Per frame: applies the edits and requests agents sent and answers them.
     pub fn run_agent_edits(&mut self) {
         let jobs: Vec<Job> = self.agent.jobs.try_iter().collect();
         for job in jobs {
-            let answer = self.agent_edit(&job.command);
-            // The agent may have stopped waiting (timed out): nothing to do then.
-            let _ = job.reply.send(answer);
+            match job {
+                Job::Edit { command, reply } => {
+                    let answer = self.agent_edit(&command);
+                    // The agent may have stopped waiting (timed out): nothing to do then.
+                    let _ = reply.send(answer);
+                }
+                Job::Request { request, reply } => self.agent_request(&request, reply),
+            }
         }
     }
 

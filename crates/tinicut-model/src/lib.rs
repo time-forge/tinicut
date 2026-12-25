@@ -7,9 +7,13 @@ use serde::{Deserialize, Serialize};
 
 mod edit;
 mod id;
+mod subtitles;
 
 pub use edit::{Applied, ClipProps, EditCommand, EditError, apply};
 pub use id::{CLIP_PREFIX, Id, LAYER_PREFIX};
+pub use subtitles::{
+    DEFAULT_SUBTITLE_SIZE, DEFAULT_SUBTITLE_Y, SUBTITLE_FONT, SUBTITLE_LAYER, Subtitle, parse_color, parse_srt,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -717,12 +721,31 @@ pub fn normalize(path: &Path) -> PathBuf {
 
 pub fn kind_for_path(path: &Path) -> Option<ClipKind> {
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
-    match ext.as_str() {
-        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" => Some(ClipKind::Video),
-        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff" => Some(ClipKind::Image),
-        "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" => Some(ClipKind::Audio),
-        _ => None,
+    let has = |list: &[&str]| list.contains(&ext.as_str());
+    if has(VIDEO_EXTENSIONS) {
+        Some(ClipKind::Video)
+    } else if has(IMAGE_EXTENSIONS) {
+        Some(ClipKind::Image)
+    } else if has(AUDIO_EXTENSIONS) {
+        Some(ClipKind::Audio)
+    } else {
+        None
     }
+}
+
+/// File extensions (lower case) TiniCut takes as each kind of media.
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "avi"];
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"];
+
+/// The media formats in one line, for messages and agent instructions: `video: mp4, mov, ...; image: ...`.
+pub fn media_formats() -> String {
+    format!(
+        "video: {}; image: {}; audio: {}",
+        VIDEO_EXTENSIONS.join(", "),
+        IMAGE_EXTENSIONS.join(", "),
+        AUDIO_EXTENSIONS.join(", ")
+    )
 }
 
 #[cfg(test)]
@@ -1084,5 +1107,28 @@ mod tests {
     fn validate_refuses_huge_font_sizes() {
         assert!(with_text(|t| t.font = "Sans 100000".into()).validate().is_err());
         assert!(with_text(|t| t.font = "Sans Bold 300".into()).validate().is_ok());
+    }
+
+    #[test]
+    fn the_listed_formats_are_the_ones_that_load() {
+        for (exts, kind) in [
+            (VIDEO_EXTENSIONS, ClipKind::Video),
+            (IMAGE_EXTENSIONS, ClipKind::Image),
+            (AUDIO_EXTENSIONS, ClipKind::Audio),
+        ] {
+            for ext in exts {
+                assert_eq!(kind_for_path(Path::new(&format!("a.{ext}"))), Some(kind), "{ext}");
+                assert_eq!(
+                    kind_for_path(Path::new(&format!("a.{}", ext.to_uppercase()))),
+                    Some(kind)
+                );
+            }
+        }
+        assert_eq!(kind_for_path(Path::new("a.aiff")), None);
+        let formats = media_formats();
+        assert!(
+            formats.contains("mp4") && formats.contains("png") && formats.contains("wav"),
+            "{formats}"
+        );
     }
 }

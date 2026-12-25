@@ -19,6 +19,8 @@ use crate::widgets;
 pub struct Home {
     /// Showing the trash instead of the regular list.
     pub trashed: bool,
+    /// Showing the Settings page instead of a list.
+    pub settings: bool,
     pub search: String,
     pub projects: Vec<Project>,
     /// Rename dialog: project and the name being typed.
@@ -58,6 +60,7 @@ enum Action {
     Delete(Uuid),
     View(bool),
     Search,
+    Settings,
 }
 
 /// "just now", "5 min ago", "3 h ago", "2 days ago", then the date.
@@ -96,6 +99,8 @@ impl StudioApp {
                         if ui.add(search).changed() {
                             actions.push(Action::Search);
                         }
+                        ui.add_space(8.0);
+                        self.agent_button(ui);
                     });
                 });
             });
@@ -110,9 +115,13 @@ impl StudioApp {
             )
             .show(ui, |ui| {
                 for (glyph, label, trashed) in [(icon::SQUARES_FOUR, "Projects", false), (icon::TRASH, "Trash", true)] {
-                    if nav_item(ui, glyph, label, home.trashed == trashed).clicked() && home.trashed != trashed {
+                    let active = !home.settings && home.trashed == trashed;
+                    if nav_item(ui, glyph, label, active).clicked() && !active {
                         actions.push(Action::View(trashed));
                     }
+                }
+                if nav_item(ui, icon::GEAR_SIX, "Settings", home.settings).clicked() && !home.settings {
+                    actions.push(Action::Settings);
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     if let Some(store) = &self.storage {
@@ -138,6 +147,10 @@ impl StudioApp {
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(24)))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    if home.settings {
+                        self.settings_page(ui);
+                        return;
+                    }
                     if !home.trashed {
                         start_cards(ui, &mut actions);
                         ui.add_space(28.0);
@@ -277,7 +290,12 @@ impl StudioApp {
                 Action::Delete(id) => store.block(svc.delete_project(id)),
                 Action::View(trashed) => {
                     home.trashed = trashed;
+                    home.settings = false;
                     Ok(())
+                }
+                Action::Settings => {
+                    home.settings = true;
+                    continue;
                 }
                 Action::Search => Ok(()),
             };
@@ -290,6 +308,20 @@ impl StudioApp {
             home.refresh(self.storage.as_ref(), &mut self.error);
         }
         self.home = Some(home);
+    }
+
+    /// App settings. Today: the AI agent connection.
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Settings").font(theme::heading(17.0)));
+        ui.add_space(16.0);
+        egui::Frame::new()
+            .fill(theme::PANEL)
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_max_width(520.0);
+                self.agent_panel(ui);
+            });
     }
 
     fn project_card(
@@ -444,6 +476,7 @@ impl StudioApp {
 
 fn nav_item(ui: &mut egui::Ui, glyph: &str, label: &str, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
     let painter = ui.painter();
     if active {
         painter.rect_filled(rect, CornerRadius::same(6), theme::SURFACE_HI);
@@ -553,8 +586,43 @@ fn start_cards(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
 #[cfg(test)]
 mod tests {
     use chrono::{Duration, TimeZone};
+    use egui_kittest::kittest::Queryable;
 
     use super::*;
+
+    fn home_harness() -> egui_kittest::Harness<'static, StudioApp> {
+        let mut app = StudioApp::with_context(egui::Context::default(), None);
+        let dir = std::env::temp_dir().join(format!("tinicut-test-{}", Uuid::now_v7()));
+        app.storage = Some(Storage::open(&dir.join("studio.db")).unwrap());
+        app.go_home();
+        egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1200.0, 800.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui_state(|ui, app: &mut StudioApp| app.home_screen(ui), app)
+    }
+
+    /// Agents need the server before a project is open (to list or create one), so home offers it too.
+    #[test]
+    fn the_agent_can_be_turned_on_from_home() {
+        let mut harness = home_harness();
+        harness.step();
+        assert!(
+            harness.query_by_label_contains("Agent").is_some(),
+            "Agent button in the top bar"
+        );
+
+        harness.get_by_label_contains("Settings").click();
+        harness.run();
+        assert!(harness.state().home.as_ref().unwrap().settings);
+        assert!(
+            harness.query_by_label("Connect to AI agent").is_some(),
+            "the Agent section"
+        );
+
+        harness.get_by_label_contains("Projects").click();
+        harness.run();
+        assert!(!harness.state().home.as_ref().unwrap().settings, "back to the list");
+    }
 
     #[test]
     fn ago_reads_naturally() {

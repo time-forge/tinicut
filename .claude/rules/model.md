@@ -36,6 +36,8 @@ crate, so the rules of an edit live here and nowhere else.
   copy an id onto a new clip. `apply` works on a copy, validates and only then commits; a refused command is an
   `EditError` with a `code()`. A new edit gets a method (plain values, not UI types), an `EditCommand` variant and a
   test that a refused command leaves the project unchanged.
+- **Subtitles** (`subtitles.rs`): `Subtitle` lines, `parse_srt`, `parse_color`, `AddSubtitles` (a new top layer or a
+  given one; all lines or none). Pure string parsing: no file reading here, callers pass the SRT text.
 
 ## Format compatibility
 

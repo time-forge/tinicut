@@ -8,7 +8,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Clip, Id, Keep, Layer, Project, Rect};
+use crate::{
+    Clip, DEFAULT_SUBTITLE_SIZE, DEFAULT_SUBTITLE_Y, Id, Keep, Layer, MAX_FONT_SIZE, MIN_FONT_SIZE, Project, Rect,
+    SUBTITLE_LAYER, Subtitle,
+};
 
 /// One change to a project. Times are seconds on the timeline.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +47,19 @@ pub enum EditCommand {
     DeleteLayer { layer: Id },
     /// Changes properties of a clip; fields left out stay as they are.
     SetProps { clip: Id, props: ClipProps },
+    /// Adds subtitle lines as text clips, on `layer` or (left out) on a new layer on top, which is
+    /// [`Applied::created`]. All lines or none: one that overlaps another or has no length refuses the command.
+    AddSubtitles {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<Id>,
+        lines: Vec<Subtitle>,
+        /// Default [`DEFAULT_SUBTITLE_SIZE`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        font_size: Option<f64>,
+        /// Height of the lines' centre, 0 (top) to 1 (bottom); default [`DEFAULT_SUBTITLE_Y`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+    },
 }
 
 /// Properties [`EditCommand::SetProps`] can change. `None` leaves a value unchanged.
@@ -64,6 +80,18 @@ pub struct ClipProps {
     /// Text clips: the words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Text clips: font size (`MIN_FONT_SIZE..=MAX_FONT_SIZE`); the font family stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    /// Text clips: horizontal centre, 0 (left edge) to 1 (right edge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    /// Text clips: vertical centre, 0 (top) to 1 (bottom).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// Text clips: ARGB colour (`0xFFFFFFFF` white); see [`crate::parse_color`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
 }
 
 /// What an applied command produced.
@@ -228,6 +256,30 @@ fn run(p: &mut Project, command: &EditCommand) -> Result<Option<Made>, EditError
             p.layers.remove(l);
             Ok(None)
         }
+        EditCommand::AddSubtitles {
+            layer,
+            lines,
+            font_size,
+            y,
+        } => {
+            if lines.is_empty() {
+                return Err(EditError::Invalid("there are no subtitle lines".into()));
+            }
+            let size = font_size.unwrap_or(DEFAULT_SUBTITLE_SIZE);
+            font_size_in_range(size)?;
+            let l = match layer {
+                Some(id) => p.find_layer(id).ok_or_else(|| EditError::LayerNotFound(id.clone()))?,
+                None => {
+                    p.layers.push(Layer::new(SUBTITLE_LAYER));
+                    p.layers.len() - 1
+                }
+            };
+            let y = y.unwrap_or(DEFAULT_SUBTITLE_Y);
+            p.layers[l]
+                .clips
+                .extend(lines.iter().map(|line| Clip::Text(line.to_clip(size, y))));
+            Ok(Some(Made::Layer(l)))
+        }
         EditCommand::SetProps { clip, props } => {
             let (l, c) = find(p, clip)?;
             set_props(&mut p.layers[l].clips[c], clip, props)?;
@@ -249,6 +301,17 @@ fn number(v: f64, what: &str) -> Result<(), EditError> {
     }
 }
 
+/// `set_font_size` clamps; a command refuses a size out of range instead, so the caller learns of it.
+fn font_size_in_range(size: f64) -> Result<(), EditError> {
+    if (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size) {
+        Ok(())
+    } else {
+        Err(EditError::Invalid(format!(
+            "font size must be between {MIN_FONT_SIZE} and {MAX_FONT_SIZE}"
+        )))
+    }
+}
+
 fn set_props(target: &mut Clip, id: &Id, props: &ClipProps) -> Result<(), EditError> {
     let ClipProps {
         volume,
@@ -256,6 +319,10 @@ fn set_props(target: &mut Clip, id: &Id, props: &ClipProps) -> Result<(), EditEr
         rect,
         rotation,
         text,
+        font_size,
+        x,
+        y,
+        color,
     } = props;
     match target {
         Clip::Text(t) => {
@@ -268,9 +335,17 @@ fn set_props(target: &mut Clip, id: &Id, props: &ClipProps) -> Result<(), EditEr
             if let Some(text) = text {
                 t.text = text.clone();
             }
+            if let Some(size) = *font_size {
+                font_size_in_range(size)?;
+                t.set_font_size(size);
+            }
+            // Positions are checked by `Project::validate` (NaN and far off the frame are refused).
+            t.x = x.unwrap_or(t.x);
+            t.y = y.unwrap_or(t.y);
+            t.color = color.unwrap_or(t.color);
         }
         Clip::Video(m) | Clip::Image(m) | Clip::Audio(m) => {
-            if text.is_some() {
+            if text.is_some() || font_size.is_some() || x.is_some() || y.is_some() || color.is_some() {
                 return Err(EditError::WrongKind {
                     clip: id.clone(),
                     needs: "a text clip",
@@ -288,7 +363,7 @@ fn set_props(target: &mut Clip, id: &Id, props: &ClipProps) -> Result<(), EditEr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ClipKind, MediaClip, TextClip};
+    use crate::{ClipKind, DEFAULT_SUBTITLE_SIZE, DEFAULT_SUBTITLE_Y, MediaClip, SUBTITLE_LAYER, Subtitle, TextClip};
 
     /// Layer `l1` (bottom): video `c1` 0–6 s (in-point 1), text `c2` 6–8 s. Layer `l2`: image `c3` 2–4 s.
     fn project() -> Project {
@@ -576,6 +651,161 @@ mod tests {
             .code(),
             EditError::INVALID
         );
+    }
+
+    fn text_of<'a>(p: &'a Project, id: &str) -> &'a TextClip {
+        match clip(p, id) {
+            Clip::Text(t) => t,
+            other => panic!("{id} is not text: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn set_props_styles_text() {
+        let mut p = project();
+        let style = ClipProps {
+            font_size: Some(60.0),
+            x: Some(0.5),
+            y: Some(0.9),
+            color: Some(0xFFFF_D700),
+            ..ClipProps::default()
+        };
+        apply(
+            &mut p,
+            &EditCommand::SetProps {
+                clip: "c2".into(),
+                props: style.clone(),
+            },
+        )
+        .unwrap();
+        let t = text_of(&p, "c2");
+        assert_eq!(
+            (t.font.as_str(), t.x, t.y, t.color),
+            ("Sans Bold 60", 0.5, 0.9, 0xFFFF_D700)
+        );
+        assert_eq!(t.text, "hi", "the words stay");
+
+        let on_video = EditCommand::SetProps {
+            clip: "c1".into(),
+            props: style,
+        };
+        assert_eq!(refused(on_video).code(), EditError::WRONG_KIND);
+        for bad in [
+            ClipProps {
+                font_size: Some(1000.0),
+                ..ClipProps::default()
+            },
+            ClipProps {
+                font_size: Some(f64::NAN),
+                ..ClipProps::default()
+            },
+            ClipProps {
+                y: Some(f64::NAN),
+                ..ClipProps::default()
+            },
+            ClipProps {
+                x: Some(9.0),
+                ..ClipProps::default()
+            },
+        ] {
+            let command = EditCommand::SetProps {
+                clip: "c2".into(),
+                props: bad.clone(),
+            };
+            assert_eq!(refused(command).code(), EditError::INVALID, "{bad:?}");
+        }
+    }
+
+    fn line(text: &str, start: f64, end: f64) -> Subtitle {
+        Subtitle {
+            text: text.into(),
+            start,
+            end,
+        }
+    }
+
+    #[test]
+    fn subtitles_go_on_a_new_top_layer_at_the_bottom_of_the_frame() {
+        let mut p = project();
+        let lines = vec![line("Meet n8n.", 0.3, 4.0), line("Connect your apps.", 4.5, 8.0)];
+        let command = EditCommand::AddSubtitles {
+            layer: None,
+            lines,
+            font_size: None,
+            y: None,
+        };
+        let layer = apply(&mut p, &command).unwrap().created.expect("the new layer");
+        let l = p.find_layer(&layer).unwrap();
+        assert_eq!(l, p.layers.len() - 1, "on top of everything");
+        assert_eq!(p.layers[l].name, SUBTITLE_LAYER);
+        let texts: Vec<&TextClip> = p.layers[l]
+            .clips
+            .iter()
+            .map(|c| match c {
+                Clip::Text(t) => t,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(texts.len(), 2);
+        assert_eq!(
+            (texts[1].text.as_str(), texts[1].start, texts[1].duration),
+            ("Connect your apps.", 4.5, 3.5)
+        );
+        assert_eq!(
+            (texts[0].y, texts[0].font_size()),
+            (DEFAULT_SUBTITLE_Y, DEFAULT_SUBTITLE_SIZE)
+        );
+        assert!(texts.iter().all(|t| !t.id.is_empty()), "every line has an id");
+    }
+
+    #[test]
+    fn subtitles_can_go_on_a_given_layer_with_a_style() {
+        let mut p = project();
+        let command = EditCommand::AddSubtitles {
+            layer: Some("l2".into()),
+            lines: vec![line("Hi", 5.0, 6.0)],
+            font_size: Some(30.0),
+            y: Some(0.8),
+        };
+        assert_eq!(apply(&mut p, &command).unwrap().created, Some("l2".into()));
+        let Clip::Text(t) = &p.layers[1].clips[1] else { panic!() };
+        assert_eq!((t.font.as_str(), t.y), ("Sans Bold 30", 0.8));
+    }
+
+    #[test]
+    fn bad_subtitles_add_nothing() {
+        let add = |lines: Vec<Subtitle>| EditCommand::AddSubtitles {
+            layer: None,
+            lines,
+            font_size: None,
+            y: None,
+        };
+        assert_eq!(refused(add(vec![])).code(), EditError::INVALID, "no lines");
+        assert_eq!(
+            refused(add(vec![line("a", 0.0, 3.0), line("b", 2.0, 4.0)])).code(),
+            EditError::INVALID,
+            "overlap"
+        );
+        assert_eq!(
+            refused(add(vec![line("a", 3.0, 3.0)])).code(),
+            EditError::INVALID,
+            "no length"
+        );
+        assert_eq!(refused(add(vec![line("a", f64::NAN, 1.0)])).code(), EditError::INVALID);
+        let nowhere = EditCommand::AddSubtitles {
+            layer: Some("nope".into()),
+            lines: vec![line("a", 0.0, 1.0)],
+            font_size: None,
+            y: None,
+        };
+        assert_eq!(refused(nowhere).code(), EditError::LAYER_NOT_FOUND);
+        let huge = EditCommand::AddSubtitles {
+            layer: None,
+            lines: vec![line("a", 0.0, 1.0)],
+            font_size: Some(5000.0),
+            y: None,
+        };
+        assert_eq!(refused(huge).code(), EditError::INVALID);
     }
 
     #[test]

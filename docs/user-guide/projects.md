@@ -1,6 +1,7 @@
 # Projects
 
-TiniCut opens on **Home**, the list of your projects, newest edit first.
+TiniCut opens on **Home**, the list of your projects, newest edit first. **Settings** in the left column holds the AI
+agent connection ([AI agent](ai-agent.md)).
 
 ## Create or import
 

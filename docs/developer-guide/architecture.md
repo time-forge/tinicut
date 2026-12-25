@@ -113,7 +113,7 @@ The UI thread never waits for slow work.
 
 ## Next steps
 
-1. An MCP export tool that writes only where the user confirms (SEC-05). Built: stable ids, `tinicut_model::apply`,
-   and MCP editing tools that send `EditCommand`s through the UI loop (undo, a notice per edit).
+1. MCP undo/redo tools. Built: stable ids, `tinicut_model::apply`, MCP editing tools that send `EditCommand`s
+   through the UI loop (undo, a notice per edit), project tools, and import / export that wait for the user.
 
 The full list is in the [roadmap](../roadmap.md).

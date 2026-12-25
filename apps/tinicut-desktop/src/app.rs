@@ -73,17 +73,21 @@ pub struct StudioApp {
     pub inspector_tab: usize,
     pub search: String,
     /// Project as last opened or saved, for the "unsaved" marker.
-    saved: Project,
+    pub(crate) saved: Project,
     /// Snap clip edges while dragging.
     pub snap: bool,
     /// Keep width and height scale together in the inspector.
     pub uniform_scale: bool,
-    export: Option<ExportJob>,
+    pub(crate) export: Option<ExportJob>,
     pub drag: Option<crate::timeline_view::Drag>,
     /// Moving or scaling a picture in the player.
     pub canvas_drag: Option<crate::canvas::CanvasDrag>,
     /// Title sizes as the preview drew them, for their boxes in the player.
     pub text_sizes: crate::canvas::TextSizes,
+    /// An agent's request waiting for the user (import, export).
+    pub agent_ask: Option<crate::agent_requests::PendingAsk>,
+    /// How the last export of this session ended, for agents asking.
+    pub last_export: Option<(PathBuf, Result<(), String>)>,
     /// Cached media lengths (seconds) by file.
     pub media_lengths: HashMap<PathBuf, Option<f64>>,
     history: History<Project>,
@@ -125,6 +129,8 @@ impl StudioApp {
             texture: None,
             selected: None,
             text_sizes: Default::default(),
+            agent_ask: None,
+            last_export: None,
             selected_layer: None,
             playhead: 0.0,
             zoom: 60.0,
@@ -842,6 +848,11 @@ impl StudioApp {
         else {
             return;
         };
+        self.start_export_to(path);
+    }
+
+    /// Exports to `path`, a file the user picked.
+    pub(crate) fn start_export_to(&mut self, path: PathBuf) {
         if let Some(p) = &mut self.preview {
             p.pause();
         }
@@ -886,6 +897,7 @@ impl StudioApp {
             let path = job.path.clone();
             self.export = None;
             self.record_export_end(&result);
+            self.last_export = Some((path.clone(), result.clone()));
             match result {
                 Ok(()) => self.notify(format!("Exported {}", path.display())),
                 Err(e) => self.error = Some(format!("Export failed: {e}")),
@@ -1272,6 +1284,7 @@ impl eframe::App for StudioApp {
             .frame(egui::Frame::new().fill(theme::PANEL))
             .show(ui, |ui| self.preview_area(ui));
         self.toasts(&ctx);
+        self.agent_ask_dialog(&ctx);
 
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         self.commit_history(pointer_down, ctx.egui_wants_keyboard_input());
@@ -1540,5 +1553,13 @@ mod tests {
         }
         settle(&mut harness);
         harness.render().unwrap().save(root.join("out/ui-home.png")).unwrap();
+
+        harness.state_mut().home.as_mut().unwrap().settings = true;
+        settle(&mut harness);
+        harness
+            .render()
+            .unwrap()
+            .save(root.join("out/ui-settings.png"))
+            .unwrap();
     }
 }

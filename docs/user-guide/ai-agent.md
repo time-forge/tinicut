@@ -6,7 +6,8 @@ placement.
 
 ## Turn it on
 
-1. Click **Agent** in the top bar and turn the switch on.
+1. Click **Agent** in the top bar (on Home or in the editor) and turn the switch on. The same switch is under
+   **Settings** on Home. Turn it on before you ask the agent to list, open or create projects.
 2. Copy the command shown and run it in a terminal, for Claude Code:
 
    ```bash
@@ -14,8 +15,11 @@ placement.
    ```
 
    Other clients: add an HTTP MCP server with that URL and the `Authorization` header.
-3. Ask the agent about your project, for example "What is on my timeline?" or "Cut the first two seconds of the
-   intro and add a title 'Day one' on top".
+3. Ask the agent about your project, for example "What is on my timeline?", "Cut the first two seconds of the
+   intro and add a title 'Day one' on top", or "Make a new vertical project, import the videos and songs in
+   ~/renders, put them one after another with the music under them, and export it". You do not need to know file
+   formats or commands: TiniCut tells the agent how to make and import media, for example "Make a 30 second intro
+   video about n8n with a voice-over, subtitles, a wood knock at each scene change and soft music, then export it".
 
 The address is `127.0.0.1:4517` unless that port is taken; the popup always shows the right one.
 
@@ -30,13 +34,18 @@ The address is `127.0.0.1:4517` unless that port is taken; the popup always show
 | `move_clip` | move a clip in time or to another track |
 | `delete_clip` | delete a clip, optionally closing the gap |
 | `extract_audio` | put a video's sound on its own track and mute the video |
-| `add_media_clip`, `add_text_clip` | add media from the project's library, or a title |
+| `add_media_clip`, `add_text_clip` | add media from the project's library, or a title (size, position, colour) |
+| `add_subtitles` | add subtitles from a list of lines or an SRT file, near the bottom of the frame, on their own track |
 | `add_layer`, `delete_layer` | add a track on top, or delete one with its clips |
-| `set_clip_properties` | volume, opacity, rotation, position and size, or a title's words |
+| `set_clip_properties` | volume, opacity, rotation, position and size; a title's words, size, position and colour |
+| `list_projects`, `open_project`, `create_project` | see your projects, open one (the open one is saved first), or start a new one |
+| `import_media` | add files to the project's media: **TiniCut asks you first** and lists the files |
+| `export_video`, `export_status` | export to MP4: **you choose where to save it**; the agent can follow the progress |
 
 Each edit shows a notice ("Agent: split") and is one step of undo: **⌘Z** takes it back. An agent cannot edit while
-you are dragging a clip, and it can only add files you imported into the project yourself. It cannot export or
-save files.
+you are dragging a clip. It places only files that are in the project's media, and it adds new files there only
+after you click **Add files**. It never chooses where an export goes: you pick the file in the save dialog, or click
+**Cancel**.
 
 ## Safety
 

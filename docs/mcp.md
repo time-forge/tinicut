@@ -2,7 +2,7 @@
 
 TiniCut embeds an [MCP](https://modelcontextprotocol.io) server, so an AI agent on the same computer (Claude Code,
 Claude Desktop, any MCP client) can work with the project open in the app. Users turn it on with the **Agent** button
-([user guide](user-guide/ai-agent.md)). The code is the [`tinicut-mcp`](../crates/tinicut-mcp) crate; the desktop side is
+(top bar of Home and the editor) or under **Settings** on Home ([user guide](user-guide/ai-agent.md)). The code is the [`tinicut-mcp`](../crates/tinicut-mcp) crate; the desktop side is
 `apps/tinicut-desktop/src/agent.rs`.
 
 ## Shape
@@ -56,14 +56,36 @@ the Agent popup and never logged. Deleting the file and turning the server off a
 | `delete_clip` | `clip`, `ripple`? | `ripple: true` closes the gap |
 | `extract_audio` | `clip` | the audio clip's id is `created`; refused when the video has no sound |
 | `add_media_clip` | `layer`, `path`, `start`, `duration`, `inpoint`? | only files in the project's library |
-| `add_text_clip` | `layer`, `text`, `start`, `duration` | the new clip's id is `created` |
+| `add_text_clip` | `layer`, `text`, `start`, `duration`, `font_size`?, `x`?, `y`?, `color`? (`"#RRGGBB"`) | the new clip's id is `created` |
+| `add_subtitles` | `lines` (`[{text, start, end}]`) or `srt` (file contents), `layer`?, `font_size`? (16), `y`? (0.9) | all lines as text clips, one undo step; a new "Subtitles" layer on top unless `layer` is given (its id is `created`) |
 | `add_layer` | `name` | on top; its id is `created` |
 | `delete_layer` | `layer` | with its clips |
-| `set_clip_properties` | `clip`, `volume`?, `alpha`?, `rotation`?, `rect`?, `text`? | fields left out stay |
+| `set_clip_properties` | `clip`, `volume`?, `alpha`?, `rotation`?, `rect`? (pictures); `text`?, `font_size`?, `x`?, `y`?, `color`? (titles) | fields left out stay |
+| `list_projects` | — | `{"open": id, "projects": [{id, name, width, height, fps, duration, updated_at}]}` |
+| `open_project` | `id` | saves the open project, opens this one |
+| `create_project` | `name`, `width`?, `height`?, `fps`? | a new empty project, opened; its id |
+| `import_media` | `paths` (absolute, at most 50) | **asks the user**; then `{"imported": [{path, kind, duration}]}` |
+| `export_video` | `file_name`? | **the user picks where to save**; then `{"exporting": path}` |
+| `export_status` | — | `{"state": "idle" / "running" / "done" / "failed", progress, path, error}` |
 
 Editing tools answer `{"ok": true, "created": "c12" | null}`, or an error result `{"error": CODE, "message": ...}`.
 Codes: the model's (`CLIP_NOT_FOUND`, `LAYER_NOT_FOUND`, `OUTSIDE_CLIP`, `WRONG_KIND`, `INVALID`) and the app's
-(`NO_PROJECT`, `NO_ANSWER`, `NOT_ALLOWED`). Times are seconds; ids come from `get_timeline`.
+(`NO_PROJECT`, `NO_ANSWER`, `NOT_ALLOWED`, `USER_DECLINED`). Times are seconds; ids come from `get_timeline`.
+
+Requests that touch files the user has not chosen wait for the user, up to 5 minutes
+(`apps/tinicut-desktop/src/agent_requests.rs`): `import_media` shows the files and asks; `export_video` lets the user
+pick the folder and file in a save dialog (the agent's name is only a suggestion, without folders). Imported files
+must be absolute paths to existing video, image or audio files; their durations are probed on the agent's thread,
+not the UI's.
+
+## Instructions for agents
+
+On `initialize` the server sends instructions (`instructions()` in `tinicut-mcp`): the steps to make a video with
+these tools, the media formats (from `tinicut_model::media_formats`, so they never drift from what loads), how to
+make a voice-over without a service, and to skip `add_subtitles` when a video already shows subtitles. A user can
+ask for "a 30 second intro about X with a voice-over and subtitles" without knowing formats or commands. When a
+tool or a rule changes, change the instructions with it; `the_instructions_teach_an_agent_the_workflow` checks the
+key points.
 
 ## Adding a tool
 
@@ -78,6 +100,5 @@ Codes: the model's (`CLIP_NOT_FOUND`, `LAYER_NOT_FOUND`, `OUTSIDE_CLIP`, `WRONG_
 
 ## Next
 
-An `export` tool waits for SEC-05 ([security plan](security.md)): it writes a file, so the user must pick or confirm
-where. A stdio transport (`tinicut mcp`) for clients that only start a process is planned as well. See the
+Undo and redo tools, and a stdio transport (`tinicut mcp`) for clients that only start a process is planned as well. See the
 [roadmap](roadmap.md).

@@ -6,6 +6,7 @@
 //! command line is imported into it and opened.
 
 mod agent;
+mod agent_requests;
 mod app;
 mod canvas;
 mod export;
