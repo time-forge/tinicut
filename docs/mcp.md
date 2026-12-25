@@ -11,17 +11,23 @@ Claude Desktop, any MCP client) can work with the project open in the app. Users
 flowchart LR
     agent([Agent]) -- "HTTP + Bearer token<br/>127.0.0.1:4517/mcp" --> auth["require_token<br/>(axum middleware)"]
     auth --> rmcp["rmcp StreamableHttpService<br/>Host + Origin checks"]
-    rmcp --> tools["TinicutMcp tools<br/>app_info, get_timeline"]
+    rmcp --> tools["TinicutMcp tools<br/>read + edit"]
     tools --> ws["Workspace trait"]
     ws -. "implemented by" .-> snap["agent.rs Snapshot<br/>(RwLock, refreshed by the UI loop)"]
     ui["Desktop UI loop"] -- "sync_agent()" --> snap
+    snap -- "edit: EditCommand job (channel)" --> ui
+    ui -- "run_agent_edits(): apply, undo step, notice" --> snap
 ```
 
 - **Transport:** Streamable HTTP (rmcp `transport-streamable-http-server`), served by axum on a tokio runtime in its own
   thread. `serve_http` returns an `HttpServer`; dropping it cancels the server and joins the thread.
 - **Port:** 4517; if it is taken, the OS picks a free one and the Agent popup shows the real URL.
 - **State:** tools read a `Workspace` (`project_name`, `project` as JSON). The desktop's `Snapshot` implements it and the
-  UI loop refreshes it, so a tool never touches egui state or waits for the UI.
+  UI loop refreshes it, so a reading tool never touches egui state or waits for the UI.
+- **Edits:** an editing tool builds one `tinicut_model::EditCommand` and calls `Workspace::edit` (off the async
+  runtime). The desktop sends it to the UI loop, which applies it with `tinicut_model::apply` at the start of the next
+  frame, records one undo step, shows "Agent: ..." and refreshes the snapshot before answering. No answer within 10 s
+  is `NO_ANSWER`.
 
 ## Security
 
@@ -38,10 +44,26 @@ the Agent popup and never logged. Deleting the file and turning the server off a
 
 ## Tools
 
-| Tool | Returns |
-|---|---|
-| `app_info` | the app version and the open project's name, or that the user is on the home screen |
-| `get_timeline` | the open project as JSON: output format and layers from bottom to top with their clips (times in seconds), each layer and clip with its `id`; an error result when no project is open |
+| Tool | Arguments (`?` optional) | Returns |
+|---|---|---|
+| `app_info` | — | the app version and the open project's name, or that the user is on the home screen |
+| `get_timeline` | — | the open project as JSON: output format and layers from bottom to top with their clips (times in seconds), each layer and clip with its `id`; an error result when no project is open |
+| `split_clip` | `clip`, `at` | splits; the right part's new id is `created` |
+| `cut_clip` | `clip`, `at`, `keep` (`left` / `right`) | deletes one side of `at` |
+| `trim_clip_start` | `clip`, `start` | moves the start, keeps the end |
+| `set_clip_duration` | `clip`, `duration` | keeps the start |
+| `move_clip` | `clip`, `start`, `layer`? | moves in time, onto another layer when given |
+| `delete_clip` | `clip`, `ripple`? | `ripple: true` closes the gap |
+| `extract_audio` | `clip` | the audio clip's id is `created`; refused when the video has no sound |
+| `add_media_clip` | `layer`, `path`, `start`, `duration`, `inpoint`? | only files in the project's library |
+| `add_text_clip` | `layer`, `text`, `start`, `duration` | the new clip's id is `created` |
+| `add_layer` | `name` | on top; its id is `created` |
+| `delete_layer` | `layer` | with its clips |
+| `set_clip_properties` | `clip`, `volume`?, `alpha`?, `rotation`?, `rect`?, `text`? | fields left out stay |
+
+Editing tools answer `{"ok": true, "created": "c12" | null}`, or an error result `{"error": CODE, "message": ...}`.
+Codes: the model's (`CLIP_NOT_FOUND`, `LAYER_NOT_FOUND`, `OUTSIDE_CLIP`, `WRONG_KIND`, `INVALID`) and the app's
+(`NO_PROJECT`, `NO_ANSWER`, `NOT_ALLOWED`). Times are seconds; ids come from `get_timeline`.
 
 ## Adding a tool
 
@@ -56,7 +78,6 @@ the Agent popup and never logged. Deleting the file and turning the server off a
 
 ## Next
 
-Editing tools (split, trim, move, add, delete, export): each one builds an `EditCommand` that names clips by the ids
-`get_timeline` returns, so a tool holds no rule of its own. An agent's edit will be sent to the UI loop and applied there, so it lands in undo history and the preview like a user's
-edit. A stdio transport (`tinicut mcp`) for clients that only start a process is planned as well. See the
+An `export` tool waits for SEC-05 ([security plan](security.md)): it writes a file, so the user must pick or confirm
+where. A stdio transport (`tinicut mcp`) for clients that only start a process is planned as well. See the
 [roadmap](roadmap.md).

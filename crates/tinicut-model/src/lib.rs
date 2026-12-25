@@ -187,6 +187,36 @@ impl MediaClip {
 }
 
 impl TextClip {
+    /// The size at the end of the font description (`"Sans Bold 40"` -> 40), or [`DEFAULT_FONT_SIZE`].
+    pub fn font_size(&self) -> f64 {
+        Self::split_font(&self.font).1.unwrap_or(DEFAULT_FONT_SIZE)
+    }
+
+    /// The font without its size (`"Sans Bold 40"` -> `"Sans Bold"`).
+    pub fn font_family(&self) -> &str {
+        Self::split_font(&self.font).0
+    }
+
+    /// Sets the size in the font description, to a tenth of a point and within the font size limits. `NaN` changes
+    /// nothing.
+    pub fn set_font_size(&mut self, size: f64) {
+        if size.is_nan() {
+            return;
+        }
+        let size = (size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE) * 10.0).round() / 10.0;
+        self.font = format!("{} {size}", self.font_family().trim());
+    }
+
+    fn split_font(font: &str) -> (&str, Option<f64>) {
+        match font.rsplit_once(' ') {
+            Some((family, size)) => match size.parse::<f64>() {
+                Ok(n) if n.is_finite() => (family, Some(n)),
+                _ => (font, None),
+            },
+            None => (font, None),
+        }
+    }
+
     pub fn new(text: impl Into<String>, start: f64, duration: f64) -> Self {
         Self {
             id: Id::default(),
@@ -328,6 +358,12 @@ impl Project {
     }
 
     /// Whether any clip on the timeline uses this file.
+    /// Whether `path` (in any spelling: `a/./b`) is in the project's library.
+    pub fn is_imported(&self, path: &Path) -> bool {
+        let path = normalize(path);
+        self.library.iter().any(|p| normalize(p) == path)
+    }
+
     pub fn is_used(&self, path: &Path) -> bool {
         self.media_paths().any(|p| p == path)
     }
@@ -454,6 +490,9 @@ impl Clip {
                 if t.font.chars().count() > MAX_FONT {
                     bail!("a font description has at most {MAX_FONT} characters");
                 }
+                if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&t.font_size()) {
+                    bail!("font size must be between {MIN_FONT_SIZE} and {MAX_FONT_SIZE}");
+                }
                 if !within(t.x, -1.0, 2.0) || !within(t.y, -1.0, 2.0) {
                     bail!("text position must be between -1 and 2 (0 and 1 are the frame edges)");
                 }
@@ -559,6 +598,11 @@ pub const MAX_VOLUME: f64 = 10.0;
 pub const MAX_TEXT: usize = 10_000;
 /// Characters in a font description.
 pub const MAX_FONT: usize = 200;
+/// Font sizes (points; the text overlay scales them with the frame width, 640 px = as given).
+pub const MIN_FONT_SIZE: f64 = 6.0;
+pub const MAX_FONT_SIZE: f64 = 300.0;
+/// The size of a font description without one.
+pub const DEFAULT_FONT_SIZE: f64 = 40.0;
 pub const MAX_LAYERS: usize = 256;
 pub const MAX_CLIPS: usize = 10_000;
 pub const MAX_EFFECTS: usize = 16;
@@ -1011,5 +1055,34 @@ mod tests {
         assert_eq!(p.layers.len(), 2);
         // Only video can be extracted.
         assert_eq!(p.extract_audio(0, 0), None);
+    }
+
+    #[test]
+    fn font_size_is_the_number_at_the_end_of_the_font() {
+        let mut t = TextClip::new("hi", 0.0, 1.0);
+        t.font = "Sans Bold 40".into();
+        assert_eq!(t.font_size(), 40.0);
+        t.set_font_size(61.44);
+        assert_eq!(
+            t.font, "Sans Bold 61.4",
+            "a tenth of a point, so scrolling can grow it a little"
+        );
+        t.set_font_size(1e9);
+        assert_eq!(t.font_size(), MAX_FONT_SIZE, "clamped");
+        t.set_font_size(1.0);
+        assert_eq!(t.font_size(), MIN_FONT_SIZE, "clamped");
+        t.set_font_size(f64::NAN);
+        assert_eq!(t.font_size(), MIN_FONT_SIZE, "NaN changes nothing");
+        // No size in the font: the default, and setting one appends it.
+        t.font = "Serif".into();
+        assert_eq!(t.font_size(), DEFAULT_FONT_SIZE);
+        t.set_font_size(30.0);
+        assert_eq!((t.font.as_str(), t.font_family()), ("Serif 30", "Serif"));
+    }
+
+    #[test]
+    fn validate_refuses_huge_font_sizes() {
+        assert!(with_text(|t| t.font = "Sans 100000".into()).validate().is_err());
+        assert!(with_text(|t| t.font = "Sans Bold 300".into()).validate().is_ok());
     }
 }

@@ -48,6 +48,12 @@ impl From<&str> for Id {
     }
 }
 
+impl From<String> for Id {
+    fn from(id: String) -> Self {
+        Self(id)
+    }
+}
+
 impl Project {
     /// Gives every layer and clip without an id (or with an id already used earlier in the project) a new one.
     /// Existing ids never change. Deterministic: the next number comes from `next_id`. Returns whether anything

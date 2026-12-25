@@ -52,7 +52,7 @@ Folder names equal crate names, one level deep. Versions of every dependency liv
 libs/kernel ◀── libs/ddd ◀── libs/db            libs/kernel ◀── libs/web
 tinicut-model ◀── tinicut-engine
 libs/* ◀── tinicut-store
-tinicut-mcp (no TiniCut crate today; may use tinicut-model, never engine or store)
+tinicut-model ◀── tinicut-mcp (never engine or store)
 model, engine, store, mcp ◀── tinicut-desktop          model, engine ◀── tinicut-cli
 ```
 
@@ -92,7 +92,8 @@ model, engine, store, mcp ◀── tinicut-desktop          model, engine ◀�
   project; it never decides what an edit means.
 - **One edit path:** layers and clips have stable ids (`Id`, `"l3"` / `"c12"`, never reused: `Project::next_id`),
   and an edit is an `EditCommand` carried out by `tinicut_model::apply` (all or nothing, validated). The desktop's
-  split, cut, delete, ripple delete and extract audio already go through it; MCP tools and a future API will too.
+  split, cut, delete, ripple delete and extract audio and every MCP editing tool go through it; a future API will
+  too.
   Drags still call the model methods directly (one command per frame would be wasteful).
 - **Services** (store today): a trait (`StudioService`) and one implementation (`DefaultStudioService`) that takes its
   repositories as `Arc<dyn Trait>`. Only an app's startup code or `bootstrap.rs` names concrete types.
@@ -142,6 +143,9 @@ model, engine, store, mcp ◀── tinicut-desktop          model, engine ◀�
   model, engine and UI are synchronous. *Why:* the UI loop is frame based; async would not make GES faster.
 
 ## Commands
+
+`make` wraps the common ones (`make` lists them: `dev`, `run`, `render`, `lint`, `test`, `check`, ...); keep each
+target one plain cargo command so the list below stays the reference.
 
 ```bash
 brew install gstreamer                 # macOS; Linux: docs/developer-guide/setup.md

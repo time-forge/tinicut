@@ -82,12 +82,14 @@ pub struct StudioApp {
     pub drag: Option<crate::timeline_view::Drag>,
     /// Moving or scaling a picture in the player.
     pub canvas_drag: Option<crate::canvas::CanvasDrag>,
+    /// Title sizes as the preview drew them, for their boxes in the player.
+    pub text_sizes: crate::canvas::TextSizes,
     /// Cached media lengths (seconds) by file.
     pub media_lengths: HashMap<PathBuf, Option<f64>>,
     history: History<Project>,
     /// Last seen project and when it changed (groups typing into one undo step).
     last_edit: Option<(Project, Instant)>,
-    ctx: egui::Context,
+    pub(crate) ctx: egui::Context,
 }
 
 impl StudioApp {
@@ -122,6 +124,7 @@ impl StudioApp {
             frames: Arc::new(Mutex::new(None)),
             texture: None,
             selected: None,
+            text_sizes: Default::default(),
             selected_layer: None,
             playhead: 0.0,
             zoom: 60.0,
@@ -443,7 +446,7 @@ impl StudioApp {
     }
 
     /// The id of the selected clip (giving ids first, in case the clip was added since the last frame).
-    fn selected_id(&mut self) -> Option<Id> {
+    pub(crate) fn selected_id(&mut self) -> Option<Id> {
         self.project.ensure_ids();
         let (l, c) = self.selected?;
         Some(self.project.layers.get(l)?.clips.get(c)?.id().clone())
@@ -596,6 +599,12 @@ impl StudioApp {
         }
     }
 
+    /// Records the project as one undo step now (an edit that is not a gesture, e.g. an agent's).
+    pub(crate) fn commit_step(&mut self) {
+        self.history.commit(&self.project);
+        self.last_edit = None;
+    }
+
     pub fn can_undo(&self) -> bool {
         self.history.can_undo(&self.project)
     }
@@ -675,6 +684,23 @@ impl StudioApp {
         };
         self.error = result.err().map(|e| format!("{e:#}"));
         self.applied = Some(self.project.clone());
+    }
+
+    /// Learns the drawn size of the titles on the current frame from the preview (a few property reads).
+    pub fn measure_texts(&mut self) {
+        let Some(preview) = &self.preview else { return };
+        let out_w = self.project.output.width as f64;
+        for (l, c) in crate::canvas::visible_at(&self.project, self.playhead) {
+            if let Clip::Text(t) = &self.project.layers[l].clips[c]
+                && let Some(drawn) = preview.text_drawn(l, c)
+                && drawn.text == t.text
+                && drawn.font == t.font
+            {
+                let unit = t.font_size() * out_w;
+                let key = (t.text.clone(), t.font_family().to_string());
+                self.text_sizes.insert(key, (drawn.width / unit, drawn.height / unit));
+            }
+        }
     }
 
     fn rebuild_preview(&mut self) -> anyhow::Result<()> {
@@ -1200,6 +1226,7 @@ impl StudioApp {
 impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.run_agent_edits();
         if self.home.is_some() {
             self.home_screen(ui);
             self.toasts(&ctx);
@@ -1250,6 +1277,7 @@ impl eframe::App for StudioApp {
         self.commit_history(pointer_down, ctx.egui_wants_keyboard_input());
         self.autosave(pointer_down);
         self.sync_preview();
+        self.measure_texts();
         self.sync_agent();
     }
 

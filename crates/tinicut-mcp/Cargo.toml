@@ -1,6 +1,6 @@
 [package]
 name = "tinicut-mcp"
-description = "TiniCut's MCP server: lets AI agents read (and later edit) the project open in the app. Library, embedded by the desktop app."
+description = "TiniCut's MCP server: lets AI agents read and edit the project open in the app. Library, embedded by the desktop app."
 license = "AGPL-3.0-or-later"
 edition.workspace = true
 version.workspace = true
@@ -10,7 +10,9 @@ publish.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 rmcp.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+tinicut-model.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true

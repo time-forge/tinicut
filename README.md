@@ -10,7 +10,7 @@ A multi-layer video editor for the desktop, written in Rust on
 - Projects in a local SQLite library (PostgreSQL supported for teams) with autosave and export history; MP4 export
   (H.264 + AAC).
 - **Connect to AI agent**: an MCP server embedded in the app (off by default) lets agents on the same computer
-  read the open project. Editing tools come next.
+  read and edit the open project; each agent edit is one undo step.
 
 Status: early. Docs: [user guide](docs/user-guide/README.md), [developer guide](docs/developer-guide/README.md),
 [roadmap](docs/roadmap.md).

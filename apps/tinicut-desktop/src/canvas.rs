@@ -8,7 +8,7 @@
 //! rotation (degrees, clockwise) turns it around its center.
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
-use tinicut_model::{Clip, Project, Rect as OutRect};
+use tinicut_model::{Clip, Project, Rect as OutRect, TextClip};
 
 use crate::app::StudioApp;
 use crate::inspector::base_size;
@@ -143,28 +143,35 @@ pub fn clip_box(clip: &Clip, aspect: Option<f32>, out_w: i32, out_h: i32) -> Opt
                 }
             }
         }),
-        Clip::Text(t) => {
-            // Estimated: the text overlay scales its font with the frame width (base 640 px)
-            // and centers the text on (xpos, ypos), clamped inside the frame.
-            let size = t
-                .font
-                .rsplit(' ')
-                .next()
-                .and_then(|s| s.parse::<f64>().ok())
-                .unwrap_or(40.0);
-            let px = size * out_w as f64 / 640.0;
-            let lines: Vec<&str> = t.text.lines().collect();
-            let chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1).max(1);
-            let (w, h) = (
-                (chars as f64 * px * 0.6).min(out_w as f64),
-                (lines.len().max(1) as f64 * px * 1.3).min(out_h as f64),
-            );
-            let x = (t.x * out_w as f64 - w / 2.0).clamp(0.0, out_w as f64 - w);
-            let y = (t.y * out_h as f64 - h / 2.0).clamp(0.0, out_h as f64 - h);
-            Some(BoxF { x, y, w, h })
-        }
+        Clip::Text(t) => Some(text_box(t, None, out_w, out_h)),
         Clip::Audio(_) => None,
     }
+}
+
+/// Measured text sizes: `(text, font family)` -> drawn width and height per unit of (font size × frame width), so
+/// one measurement serves every size of the same words and font. Filled from the preview
+/// (`StudioApp::measure_texts`).
+pub type TextSizes = std::collections::HashMap<(String, String), (f64, f64)>;
+
+/// Where the text overlay draws a title: its measured size (see [`TextSizes`]) or, before the preview has drawn
+/// it, an estimate; centered on (x, y) and kept inside the frame as the overlay does.
+pub fn text_box(t: &TextClip, measured: Option<(f64, f64)>, out_w: i32, out_h: i32) -> BoxF {
+    let (out_w, out_h) = (out_w as f64, out_h as f64);
+    let unit = t.font_size() * out_w;
+    let (w, h) = match measured {
+        Some((w, h)) => (w * unit, h * unit),
+        None => {
+            // The overlay scales the font with the frame width (as given at 640 px). Bold sans text measures about
+            // 0.75 em per character and 1.45 em per line, outline and shadow included.
+            let px = unit / 640.0;
+            let lines: Vec<&str> = t.text.lines().collect();
+            let chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1).max(1);
+            (chars as f64 * px * 0.75, lines.len().max(1) as f64 * px * 1.45)
+        }
+    };
+    let x = (t.x * out_w - w / 2.0).min(out_w - w).max(0.0);
+    let y = (t.y * out_h - h / 2.0).min(out_h - h).max(0.0);
+    BoxF { x, y, w, h }
 }
 
 /// A clip's rotation in degrees (text and audio never turn).
@@ -222,6 +229,8 @@ enum Mode {
     /// Scaling around the center; distance from the center when the drag began.
     Scale {
         start_dist: f64,
+        /// A title's font size when the drag began.
+        start_font: f64,
     },
     /// Turning around the center: the pointer's angle and the clip's rotation
     /// when the drag began.
@@ -289,6 +298,11 @@ impl StudioApp {
 
     fn box_of(&self, id: (usize, usize)) -> Option<BoxF> {
         let clip = self.clip_at(id)?;
+        let (out_w, out_h) = (self.project.output.width, self.project.output.height);
+        if let Clip::Text(t) = clip {
+            let measured = self.text_sizes.get(&(t.text.clone(), t.font_family().to_string()));
+            return Some(text_box(t, measured.copied(), out_w, out_h));
+        }
         clip_box(
             clip,
             self.aspect_of(clip),
@@ -301,9 +315,29 @@ impl StudioApp {
         self.clip_at(id).map_or(0.0, clip_rotation)
     }
 
-    /// Pictures scale and turn; text only moves (its size is set in the inspector).
+    /// Pictures scale and turn; titles scale (their font size) but do not turn.
     fn is_picture(&self, id: (usize, usize)) -> bool {
         matches!(self.clip_at(id), Some(Clip::Video(_) | Clip::Image(_)))
+    }
+
+    fn is_scalable(&self, id: (usize, usize)) -> bool {
+        matches!(self.clip_at(id), Some(Clip::Video(_) | Clip::Image(_) | Clip::Text(_)))
+    }
+
+    /// A title's font size (0 for anything else).
+    fn font_size_of(&self, id: (usize, usize)) -> f64 {
+        match self.clip_at(id) {
+            Some(Clip::Text(t)) => t.font_size(),
+            _ => 0.0,
+        }
+    }
+
+    /// Scales a clip around its center: a picture's box, or a title's font from `start_font`.
+    fn scale_clip(&mut self, (l, c): (usize, usize), start_box: BoxF, start_font: f64, factor: f64) {
+        match &mut self.project.layers[l].clips[c] {
+            Clip::Text(t) => t.set_font_size(start_font * factor),
+            _ => self.set_box((l, c), start_box.scaled(factor)),
+        }
     }
 
     /// Writes a new box back into the clip: a rect for pictures, a position for text.
@@ -340,9 +374,9 @@ impl StudioApp {
 
         // Which handle of the selected picture is under the pointer.
         let handle_at = |app: &Self, p: Pos2| -> Option<Handle> {
-            let id = selected.filter(|&id| app.is_picture(id))?;
+            let id = selected.filter(|&id| app.is_scalable(id))?;
             let (b, deg) = (app.box_of(id)?, app.rotation_of(id));
-            if view.rotate_handle(b, deg).distance(p) <= ROTATE_R + 2.0 {
+            if app.is_picture(id) && view.rotate_handle(b, deg).distance(p) <= ROTATE_R + 2.0 {
                 return Some(Handle::Rotate);
             }
             view.corners(b, deg)
@@ -376,6 +410,7 @@ impl StudioApp {
                 let mode = match handle {
                     Some(Handle::Corner(_)) => Mode::Scale {
                         start_dist: dx.hypot(dy).max(1.0),
+                        start_font: self.font_size_of(id),
                     },
                     Some(Handle::Rotate) => Mode::Rotate {
                         start_angle: dy.atan2(dx),
@@ -438,8 +473,9 @@ impl StudioApp {
                         };
                         self.set_box(id, b);
                     }
-                    Mode::Scale { start_dist } => {
-                        self.set_box(id, drag.start_box.scaled((now.0 - cx).hypot(now.1 - cy) / start_dist));
+                    Mode::Scale { start_dist, start_font } => {
+                        let factor = (now.0 - cx).hypot(now.1 - cy) / start_dist;
+                        self.scale_clip(id, drag.start_box, start_font, factor);
                     }
                     Mode::Rotate {
                         start_angle,
@@ -459,17 +495,17 @@ impl StudioApp {
             }
         }
 
-        // Scroll (or pinch) over the selected picture zooms it.
+        // Scroll (or pinch) over the selected picture or title zooms it.
         if let (Some(id), Some(p)) = (selected, pointer)
             && self.canvas_drag.is_none()
-            && self.is_picture(id)
+            && self.is_scalable(id)
             && let Some(b) = self.box_of(id)
             && b.contains(view.to_out(p), self.rotation_of(id))
         {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let factor = zoom as f64 * (scroll as f64 * 0.002).exp();
             if (factor - 1.0).abs() > 1e-4 {
-                self.set_box(id, b.scaled(factor));
+                self.scale_clip(id, b, self.font_size_of(id), factor);
             }
         }
 
@@ -580,10 +616,12 @@ impl StudioApp {
         painter.add(Shape::closed_line(corners.to_vec(), Stroke::new(1.5, Color32::WHITE)));
         let picture = self.is_picture(id);
         let handle = view.rotate_handle(b, deg);
-        if picture {
+        if self.is_scalable(id) {
             for c in corners {
                 painter.circle(c, 5.5, Color32::WHITE, Stroke::new(1.0, Color32::from_black_alpha(120)));
             }
+        }
+        if picture {
             let rotating = matches!(self.canvas_drag.map(|d| d.mode), Some(Mode::Rotate { .. }));
             let fill = if rotating || hovered == Some(Handle::Rotate) {
                 theme::ACCENT
@@ -671,7 +709,7 @@ struct Guides {
 
 #[cfg(test)]
 mod tests {
-    use tinicut_model::{Layer, MediaClip, TextClip};
+    use tinicut_model::{Layer, MediaClip};
 
     use super::*;
 
@@ -782,6 +820,88 @@ mod tests {
         (t.x, t.y) = (0.5, 0.5);
         let b = clip_box(&Clip::Text(t), None, 1280, 720).unwrap();
         assert!((b.center().0 - 640.0).abs() < 1e-6 && (b.center().1 - 360.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_measured_text_box_grows_with_the_font() {
+        let mut t = TextClip::new("Baby Shark", 0.0, 3.0);
+        t.font = "Sans Bold 40".into();
+        // Drawn 600 x 118 at size 40 on a 1280 px frame.
+        let measured = Some((600.0 / (40.0 * 1280.0), 118.0 / (40.0 * 1280.0)));
+        let b = text_box(&t, measured, 1280, 720);
+        assert!(
+            close((b.w, b.h), (600.0, 118.0)) && close(b.center(), (640.0, 360.0)),
+            "{b:?}"
+        );
+        t.set_font_size(80.0);
+        let b = text_box(&t, measured, 1280, 720);
+        assert!(close((b.w, b.h), (1200.0, 236.0)), "{b:?}");
+        // Wider than the frame: the overlay keeps it inside on the left.
+        t.set_font_size(120.0);
+        assert_eq!(text_box(&t, measured, 1280, 720).x, 0.0);
+    }
+
+    /// The app with one title "Baby Shark" (Sans Bold 40) in the middle of a 1280x720 frame, drawn 400 x 100.
+    fn app_with_title() -> StudioApp {
+        let mut app = StudioApp::with_context(egui::Context::default(), None);
+        let mut layer = Layer::new("title");
+        let mut t = TextClip::new("Baby Shark", 0.0, 5.0);
+        t.font = "Sans Bold 40".into();
+        layer.clips.push(Clip::Text(t));
+        app.project.layers.push(layer);
+        app.text_sizes.insert(
+            ("Baby Shark".into(), "Sans Bold".into()),
+            (400.0 / (40.0 * 1280.0), 100.0 / (40.0 * 1280.0)),
+        );
+        app.playhead = 1.0;
+        app.selected = Some((0, 0));
+        app
+    }
+
+    fn font_size(h: &egui_kittest::Harness<'_, StudioApp>) -> f64 {
+        match &h.state().project.layers[0].clips[0] {
+            Clip::Text(t) => t.font_size(),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Real pointer input: a title scales from its corner like a picture, by changing its font size.
+    #[test]
+    fn dragging_a_title_corner_changes_its_size() {
+        let frame = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(640.0, 360.0));
+        let mut harness = harness(frame, app_with_title());
+        harness.step();
+        // Half size: center (330, 190), box 200 x 50 on screen, bottom-right corner (430, 215).
+        let (center, corner) = (Pos2::new(330.0, 190.0), Pos2::new(430.0, 215.0));
+        let to = center + (corner - center) * 2.0;
+        harness.drag_at(corner);
+        harness.step();
+        for t in [0.25, 0.5, 0.75, 1.0] {
+            harness.hover_at(corner + (to - corner) * t);
+            harness.step();
+        }
+        harness.drop_at(to);
+        harness.step();
+        assert!(
+            (font_size(&harness) - 80.0).abs() < 0.5,
+            "twice as far, twice the size: {}",
+            font_size(&harness)
+        );
+        let Clip::Text(t) = &harness.state().project.layers[0].clips[0] else {
+            unreachable!()
+        };
+        assert!(close((t.x, t.y), (0.5, 0.5)), "it stays centered");
+    }
+
+    #[test]
+    fn scrolling_over_a_title_zooms_it() {
+        let frame = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(640.0, 360.0));
+        let mut harness = harness(frame, app_with_title());
+        harness.hover_at(Pos2::new(330.0, 190.0));
+        harness.step();
+        harness.event(egui::Event::Zoom(1.5));
+        harness.step();
+        assert!((font_size(&harness) - 60.0).abs() < 0.5, "{}", font_size(&harness));
     }
 
     /// Real pointer input through egui: drag the body to move, a corner to scale.

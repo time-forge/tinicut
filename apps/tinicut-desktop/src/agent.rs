@@ -4,13 +4,18 @@
 //!
 //! The server runs on its own thread and only reads a snapshot the UI thread
 //! refreshes when the project changes, so it never touches the UI's state.
+//! An agent's edit is sent to the UI thread as a job; the UI loop applies it
+//! like a user's edit (one undo step, a notice saying what the agent did) and
+//! sends the answer back.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use eframe::egui;
-use tinicut_mcp::{HttpServer, Workspace};
-use tinicut_model::Project;
+use tinicut_mcp::{EditRefused, HttpServer, Workspace};
+use tinicut_model::{Applied, Clip, EditCommand, Project};
 
 use crate::app::StudioApp;
 use crate::theme::{self, icon};
@@ -18,10 +23,40 @@ use crate::theme::{self, icon};
 /// Port tried first, so agent configs keep working across launches.
 pub const PORT: u16 = 4517;
 
-/// What agents see: the open project's name and JSON.
-#[derive(Default)]
+/// How long an agent's edit waits for the UI loop.
+const EDIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// An agent's edit on its way to the UI loop, with where to send the answer.
+struct Job {
+    command: EditCommand,
+    reply: mpsc::Sender<Result<Applied, EditRefused>>,
+}
+
+/// What agents see: the open project's name and JSON, and the way to the UI loop for edits.
 struct Snapshot {
     state: RwLock<(Option<String>, Option<serde_json::Value>)>,
+    jobs: Mutex<mpsc::Sender<Job>>,
+    /// Wakes the UI loop when a job comes in (egui draws only on input or request).
+    repaint: Mutex<Option<egui::Context>>,
+}
+
+impl Snapshot {
+    /// Sends `command` to the UI loop and waits up to `timeout` for its answer.
+    fn edit_within(&self, command: EditCommand, timeout: Duration) -> Result<Applied, EditRefused> {
+        if self.project_name().is_none() {
+            return Err(EditRefused::NoProject);
+        }
+        let (reply, answer) = mpsc::channel();
+        self.jobs
+            .lock()
+            .map_err(|_| EditRefused::NoAnswer)?
+            .send(Job { command, reply })
+            .map_err(|_| EditRefused::NoAnswer)?;
+        if let Some(ctx) = self.repaint.lock().ok().and_then(|c| c.clone()) {
+            ctx.request_repaint();
+        }
+        answer.recv_timeout(timeout).unwrap_or(Err(EditRefused::NoAnswer))
+    }
 }
 
 impl Workspace for Snapshot {
@@ -31,15 +66,37 @@ impl Workspace for Snapshot {
     fn project(&self) -> Option<serde_json::Value> {
         self.state.read().ok()?.1.clone()
     }
+    fn edit(&self, command: EditCommand) -> Result<Applied, EditRefused> {
+        self.edit_within(command, EDIT_TIMEOUT)
+    }
 }
 
-#[derive(Default)]
 pub struct Agent {
     snapshot: Arc<Snapshot>,
+    /// Edits agents sent, applied by `StudioApp::run_agent_edits`.
+    jobs: mpsc::Receiver<Job>,
     /// What the snapshot holds, to refresh it only on change.
     shown: Option<(String, Project)>,
     server: Option<HttpServer>,
     error: Option<String>,
+}
+
+impl Default for Agent {
+    fn default() -> Self {
+        let (send, jobs) = mpsc::channel();
+        let snapshot = Snapshot {
+            state: RwLock::default(),
+            jobs: Mutex::new(send),
+            repaint: Mutex::new(None),
+        };
+        Self {
+            snapshot: Arc::new(snapshot),
+            jobs,
+            shown: None,
+            server: None,
+            error: None,
+        }
+    }
 }
 
 impl Agent {
@@ -164,8 +221,9 @@ impl StudioApp {
                 ui.label(egui::RichText::new("Connect to AI agent").font(theme::heading(13.5)));
                 ui.label(
                     egui::RichText::new(
-                        "Lets AI agents on this computer (Claude Code, Cursor, …) read the open project over \
-                         MCP. Only this machine can connect, with the token below.",
+                        "Lets AI agents on this computer (Claude Code, Cursor, …) read and edit the open project \
+                         over MCP. Their edits show as notices and ⌘Z undoes them. Only this machine can \
+                         connect, with the token below.",
                     )
                     .small()
                     .color(theme::TEXT_DIM),
@@ -205,14 +263,91 @@ impl StudioApp {
             });
     }
 
+    /// Per frame: applies the edits agents sent and answers them.
+    pub fn run_agent_edits(&mut self) {
+        let jobs: Vec<Job> = self.agent.jobs.try_iter().collect();
+        for job in jobs {
+            let answer = self.agent_edit(&job.command);
+            // The agent may have stopped waiting (timed out): nothing to do then.
+            let _ = job.reply.send(answer);
+        }
+    }
+
+    /// One agent edit, applied the way a user's edit is: through the model, as one undo step, with a notice.
+    pub fn agent_edit(&mut self, command: &EditCommand) -> Result<Applied, EditRefused> {
+        if self.home.is_some() {
+            return Err(EditRefused::NoProject);
+        }
+        if self.drag.is_some() || self.canvas_drag.is_some() {
+            return Err(EditRefused::NotAllowed(
+                "The user is editing in TiniCut right now; try again in a moment.".into(),
+            ));
+        }
+        self.project.ensure_ids();
+        self.agent_may(command)?;
+        let selected = self.selected_id();
+        self.commit_step(); // an unfinished edit of the user's stays a step of its own
+        let done = tinicut_model::apply(&mut self.project, command).map_err(EditRefused::Refused)?;
+        self.commit_step();
+        self.selected = selected.and_then(|id| self.project.find_clip(&id));
+        self.selected_layer = self.selected_layer.filter(|&l| l < self.project.layers.len());
+        self.notify(format!("Agent: {}", describe(command)));
+        self.sync_agent(); // the agent's next get_timeline sees its edit
+        Ok(done)
+    }
+
+    /// What the app does not let agents do, whatever the model allows.
+    fn agent_may(&self, command: &EditCommand) -> Result<(), EditRefused> {
+        match command {
+            // Only media the user imported: an agent following a prompt injection cannot pull other files of the
+            // user's into a video they may later export and share.
+            EditCommand::AddClip { clip, .. } => match clip.media() {
+                Some(m) if !self.project.is_imported(&m.path) => Err(EditRefused::NotAllowed(format!(
+                    "{} is not in the project's media. Ask the user to import it first.",
+                    m.path.display()
+                ))),
+                _ => Ok(()),
+            },
+            // The model does not read media: whether the video has sound is the app's to check.
+            EditCommand::ExtractAudio { clip } => {
+                let path = self
+                    .project
+                    .find_clip(clip)
+                    .and_then(|(l, c)| match &self.project.layers[l].clips[c] {
+                        Clip::Video(m) => Some(m.path.clone()),
+                        _ => None,
+                    });
+                match path.map(|p| tinicut_engine::timeline::has_audio(&p)) {
+                    Some(Ok(false)) => Err(EditRefused::NotAllowed("This video has no sound.".into())),
+                    Some(Err(_)) => Err(EditRefused::NotAllowed("TiniCut could not read this video.".into())),
+                    _ => Ok(()), // sound, or not a video: the model answers
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Per frame: keep the agents' view of the project current.
     pub fn sync_agent(&mut self) {
+        if let Ok(mut repaint) = self.agent.snapshot.repaint.lock()
+            && repaint.is_none()
+        {
+            *repaint = Some(self.ctx.clone());
+        }
         let open = self
             .home
             .is_none()
             .then_some((self.project_name.as_str(), &self.project));
         self.agent.sync(open);
     }
+}
+
+/// "split", "ripple delete", ...: the command's name in its JSON form.
+fn describe(command: &EditCommand) -> String {
+    serde_json::to_value(command)
+        .ok()
+        .and_then(|v| v.get("op")?.as_str().map(|op| op.replace('_', " ")))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -246,6 +381,104 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(stored_token_at(Some(&path)), token);
         assert_eq!(mode(&path), 0o600, "an existing token file");
+    }
+
+    /// The app on a project with one layer `l1` holding a 6 s video `c1` (no real file: the edits below need none).
+    fn app() -> StudioApp {
+        let mut app = StudioApp::with_context(egui::Context::default(), None);
+        let mut layer = tinicut_model::Layer::new("main");
+        layer
+            .clips
+            .push(tinicut_model::Clip::Video(tinicut_model::MediaClip::new(
+                "/m/a.mp4".into(),
+                0.0,
+                6.0,
+            )));
+        app.project.layers.push(layer);
+        app.project.library.push("/m/a.mp4".into());
+        app.project.ensure_ids();
+        app.commit_step();
+        app.sync_agent();
+        app
+    }
+
+    fn split(at: f64) -> EditCommand {
+        EditCommand::Split { clip: "c2".into(), at }
+    }
+
+    #[test]
+    fn an_agent_edit_runs_on_the_ui_loop_and_is_one_undo_step() {
+        let mut app = app();
+        assert_eq!(app.project.layers[0].clips[0].id().as_str(), "c2");
+        let workspace = app.agent.snapshot.clone();
+        let agent = std::thread::spawn(move || workspace.edit(split(2.0)));
+        // The UI loop: frames until the agent has its answer.
+        while !agent.is_finished() {
+            app.run_agent_edits();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let created = agent.join().unwrap().expect("applied").created.expect("the right part");
+        assert_eq!(app.project.layers[0].clips.len(), 2);
+        assert!(
+            app.notice.as_ref().is_some_and(|(n, _)| n.contains("Agent")),
+            "the user sees what the agent did"
+        );
+        let timeline = app.agent.snapshot.project().unwrap().to_string();
+        assert!(timeline.contains(created.as_str()), "agents see the edit at once");
+        app.undo();
+        assert_eq!(app.project.layers[0].clips.len(), 1, "undo takes the agent's edit back");
+    }
+
+    #[test]
+    fn refused_agent_edits_change_nothing() {
+        let mut app = app();
+        let before = app.project.clone();
+        let outside = app.agent_edit(&split(9.0)).unwrap_err();
+        assert_eq!(outside.code(), tinicut_model::EditError::OUTSIDE_CLIP);
+
+        let mut song = tinicut_model::MediaClip::new("/home/me/secret.mp3".into(), 7.0, 2.0);
+        song.id = "c2".into();
+        let not_imported = EditCommand::AddClip {
+            layer: "l1".into(),
+            clip: tinicut_model::Clip::Audio(song),
+        };
+        assert_eq!(
+            app.agent_edit(&not_imported).unwrap_err().code(),
+            EditRefused::NOT_ALLOWED
+        );
+        assert_eq!(app.project, before);
+        app.undo();
+        assert!(
+            app.project.layers.is_empty(),
+            "no undo step was added: one undo goes back past the fixture"
+        );
+
+        app.home = Some(Default::default());
+        assert_eq!(app.agent_edit(&split(2.0)), Err(EditRefused::NoProject));
+    }
+
+    #[test]
+    fn imported_media_can_be_added() {
+        let mut app = app();
+        let video = tinicut_model::MediaClip::new("/m/./a.mp4".into(), 6.0, 2.0);
+        let add = EditCommand::AddClip {
+            layer: "l1".into(),
+            clip: tinicut_model::Clip::Video(video),
+        };
+        app.agent_edit(&add).expect("a file from the library");
+        assert_eq!(app.project.layers[0].clips.len(), 2);
+    }
+
+    #[test]
+    fn an_app_that_does_not_answer_times_out() {
+        let app = app();
+        let started = std::time::Instant::now();
+        let answer = app
+            .agent
+            .snapshot
+            .edit_within(split(2.0), std::time::Duration::from_millis(50));
+        assert_eq!(answer, Err(EditRefused::NoAnswer));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

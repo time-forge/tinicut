@@ -4,7 +4,7 @@
 //! sections with a reset button, built from the controls in `widgets`.
 
 use eframe::egui::{self, RichText};
-use tinicut_model::{Clip, ClipKind, MediaClip, Rect, TextClip};
+use tinicut_model::{Clip, ClipKind, MAX_FONT_SIZE, MIN_FONT_SIZE, MediaClip, Rect, TextClip};
 use tinicut_store::ExportStatus;
 
 use crate::app::StudioApp;
@@ -556,9 +556,8 @@ fn text_tab(ui: &mut egui::Ui, t: &mut TextClip) {
                 .margin(egui::Margin::same(8)),
         );
         ui.add_space(6.0);
-        let (family, size) = split_font(&t.font);
-        let mut family = family.to_string();
-        let mut size = size as f64;
+        let mut family = t.font_family().to_string();
+        let mut size = t.font_size();
         let mut changed = false;
         ui.horizontal(|ui| {
             field_label(ui, "Font");
@@ -566,9 +565,16 @@ fn text_tab(ui: &mut egui::Ui, t: &mut TextClip) {
                 .add(egui::TextEdit::singleline(&mut family).desired_width(f32::INFINITY))
                 .changed();
         });
-        changed |= slider_row(ui, "Size", &mut size, 6.0..=200.0, Num::new(6.0..=300.0, 1.0));
+        changed |= slider_row(
+            ui,
+            "Size",
+            &mut size,
+            MIN_FONT_SIZE..=200.0,
+            Num::new(MIN_FONT_SIZE..=MAX_FONT_SIZE, 1.0),
+        );
         if changed {
-            t.font = format!("{} {}", family.trim(), size.round() as u32);
+            t.font = family.trim().to_string();
+            t.set_font_size(size.round());
         }
         ui.horizontal(|ui| {
             field_label(ui, "Color");
@@ -663,14 +669,6 @@ fn timing_section(ui: &mut egui::Ui, clip: &mut Clip, max_len: Option<f64>) {
             });
         }
     });
-}
-
-/// "Sans Bold 40" -> ("Sans Bold", 40)
-fn split_font(font: &str) -> (&str, u32) {
-    match font.rsplit_once(' ') {
-        Some((family, size)) if size.parse::<u32>().is_ok() => (family, size.parse().unwrap()),
-        _ => (font, 40),
-    }
 }
 
 fn argb_to_rgba(c: u32) -> [u8; 4] {

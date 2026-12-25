@@ -19,7 +19,9 @@ ratio and the frame rate of the project.
 
 A label shows the position, size or angle while you drag. Each drag is one undo step.
 
-Text can be moved here; set its size in the [inspector](inspector.md).
+Text moves and scales the same way: dragging a corner or scrolling changes its font size, which the
+[inspector](inspector.md) shows too (6 to 300). Text does not rotate. Its box follows the text as it is drawn; right
+after you change the words or the font it may be off for a moment, until the player shows the new frame.
 
 ## Exact values
 

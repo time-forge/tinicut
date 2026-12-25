@@ -14,15 +14,15 @@ what comes next. Larger items get a design before code.
 | Library | home screen, project list in SQLite, autosave, import/export of project files, trash, duplicate |
 | Export | MP4 (H.264 + AAC) in the background with progress and cancel; export history |
 | CLI | headless render of a project file |
-| MCP | embedded server (off by default) with `app_info` and `get_timeline`; token, loopback, Origin checks |
+| MCP | embedded server (off by default): `app_info`, `get_timeline` and 12 editing tools (split, cut, trim, duration, move, delete, extract audio, add media / text / layer, delete layer, properties) applied through the UI loop with undo; token, loopback, Origin checks |
 | Database | SQLite by default; store code, migrations and tests also run on PostgreSQL |
 | Edits | stable ids on layers and clips; `EditCommand` + `apply` in the model, used by the desktop's split, cut, delete, ripple delete and extract audio |
 | Security | project files checked on load and before GES sees them: limits on every value, an allow-list of effects; MCP token file private to the user |
 
 ## Next
 
-1. **MCP editing tools** (split, trim, move, add media, delete, set properties, export) through the UI loop, with undo.
-   Needs SEC-05 and SEC-06 ([security plan](security.md)).
+1. **MCP export tool** (render to a place the user confirms in the app) and undo/redo tools. Needs SEC-05
+   ([security plan](security.md)).
 2. **Team library on PostgreSQL** in the desktop:
    - a database URL setting (environment variable first, then a field in the app; password from the environment or
      the keychain, SEC-09);

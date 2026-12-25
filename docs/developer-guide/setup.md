@@ -49,6 +49,19 @@ cargo run --release -p tinicut-cli -- projects/demo.json      # renders out/demo
 TINICUT_DB=/tmp/try.db cargo run -p tinicut-desktop           # on a scratch library
 ```
 
+With `make` (macOS, Linux), the same commands are shorter; `make` alone lists them all:
+
+```bash
+make dev                                      # debug build: quick to compile, slower playback
+make dev PROJECT=projects/demo.json           # opens a project file
+make dev DB=/tmp/try.db                       # on a scratch library
+make run                                      # release build
+make render PROJECT=projects/demo.json        # MP4 without the UI
+make check                                    # format, clippy, tests and cargo deny, as CI runs them
+```
+
+Each target is one cargo command (see the `Makefile`), so on Windows run the cargo line directly.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `TINICUT_DB` | `<data dir>/tinicut/tinicut.db` | SQLite file of the project library |

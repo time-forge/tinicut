@@ -24,6 +24,15 @@ pub struct Frame {
 
 pub type FrameSlot = Arc<Mutex<Option<Frame>>>;
 
+/// What the text overlay drew for a text clip on the last frame, in output pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextDrawn {
+    pub text: String,
+    pub font: String,
+    pub width: f64,
+    pub height: f64,
+}
+
 pub struct Preview {
     built: Built,
     pipeline: ges::Pipeline,
@@ -91,6 +100,30 @@ impl Preview {
     fn busy(&self) -> bool {
         self.in_flight
             .is_some_and(|(n, t)| self.delivered.load(Ordering::Acquire) == n && t.elapsed() < REFRESH_TIMEOUT)
+    }
+
+    /// The size the text overlay drew text clip `(layer, clip)` at, with the text and font it drew, so the caller
+    /// can tell whether it still matches the clip. `None` while an edit is on its way (the numbers would be from
+    /// the frame before it) or when the clip is not on the current frame.
+    pub fn text_drawn(&self, layer: usize, clip: usize) -> Option<TextDrawn> {
+        if self.busy() || self.pending.is_some() {
+            return None;
+        }
+        let ges_clip = self.built.clips.get(layer)?.get(clip)?;
+        ges_clip.downcast_ref::<ges::TitleClip>()?;
+        let get = |name: &str| ges_clip.child_property(name);
+        let width = get("text-width")?.get::<u32>().ok()? as f64;
+        let height = get("text-height")?.get::<u32>().ok()? as f64;
+        // 1 x 1 is the overlay's value before it has drawn anything.
+        if width <= 1.0 || height <= 1.0 {
+            return None;
+        }
+        Some(TextDrawn {
+            text: get("text")?.get::<Option<String>>().ok()??,
+            font: get("font-desc")?.get::<Option<String>>().ok()??,
+            width,
+            height,
+        })
     }
 
     /// An edit is waiting to be sent: keep calling [`Self::poll`].
@@ -281,6 +314,50 @@ mod tests {
         preview.update(&project).unwrap();
         let edited = next_frame(&frames);
         assert_ne!(later.rgba, edited.rgba, "live edit should change the frame");
+    }
+
+    /// The text overlay reports the size of what it drew; the canvas box uses it.
+    #[test]
+    fn text_size_comes_from_what_gstreamer_drew() {
+        let _gst = crate::gst_test_lock();
+        tinicut_engine::init().unwrap();
+        let mut title = tinicut_model::TextClip::new("Baby Shark", 0.0, 3.0);
+        title.font = "Sans Bold 40".into();
+        let mut layer = tinicut_model::Layer::new("title");
+        layer.clips.push(Clip::Text(title));
+        let mut project = Project::default();
+        project.layers.push(layer);
+        let frames: FrameSlot = Arc::new(Mutex::new(None));
+        let mut preview = Preview::new(&project, frames.clone(), egui::Context::default(), 1.0).unwrap();
+        next_frame(&frames);
+        let drawn = wait_for(|| preview.text_drawn(0, 0)).expect("a measured title");
+        assert_eq!(
+            (drawn.text.as_str(), drawn.font.as_str()),
+            ("Baby Shark", "Sans Bold 40")
+        );
+        let (w, h) = (drawn.width, drawn.height);
+        assert!(w > 200.0 && w < 1280.0 && h > 40.0 && h < 400.0, "{w} x {h}");
+
+        // Twice the font: about twice the size, once the new frame is drawn.
+        if let Clip::Text(t) = &mut project.layers[0].clips[0] {
+            t.font = "Sans Bold 80".into();
+        }
+        preview.update(&project).unwrap();
+        let bigger =
+            wait_for(|| preview.text_drawn(0, 0).filter(|d| d.font == "Sans Bold 80")).expect("measured again");
+        assert!((bigger.height / h - 2.0).abs() < 0.3, "{} vs {h}", bigger.height);
+    }
+
+    /// Polls `f` (with the preview's bus handled) until it gives a value, for up to 5 s.
+    fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> Option<T> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(v) = f() {
+                return Some(v);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
     }
 
     /// A drag edits the project every frame (~60 Hz); the paused picture must keep

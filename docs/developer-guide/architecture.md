@@ -113,7 +113,7 @@ The UI thread never waits for slow work.
 
 ## Next steps
 
-1. MCP editing tools on top of `EditCommand` (built: stable ids and `tinicut_model::apply`, used by the desktop's
-   discrete edits); edits from agents go through the UI loop so they get undo.
+1. An MCP export tool that writes only where the user confirms (SEC-05). Built: stable ids, `tinicut_model::apply`,
+   and MCP editing tools that send `EditCommand`s through the UI loop (undo, a notice per edit).
 
 The full list is in the [roadmap](../roadmap.md).
