@@ -32,7 +32,7 @@ eframe = "0.38"
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot", "eframe"] }
 egui-phosphor = "0.15"
 rfd = "0.18"
-dirs = "6"
+dirs = "7"
 
 # general
 anyhow = "1.0.105"
